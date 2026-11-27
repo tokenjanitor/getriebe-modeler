@@ -16,3 +16,11 @@ button { font: inherit; cursor: pointer; }
 .findings button { border: 0; color: #174d65; background: none; text-decoration: underline; }
 .document { margin-left: auto; font-size: .875rem; }
 .status { margin-left: 0; }
+.domain { padding: 1rem; border-bottom: 1px solid #c9d5d7; }
+.domain h2 { margin: 0 0 .75rem; font-size: 1rem; }
+.domain details { padding: .6rem 0; border-top: 1px solid #dbe4e5; }
+.domain summary { cursor: pointer; font-weight: 600; }
+.domain label { display: block; margin: .65rem 0; font-size: .875rem; }
+.domain input, .domain select { display: block; width: 100%; margin-top: .25rem; padding: .4rem; font: inherit; }
+.domain button { padding: .4rem .65rem; }
+.domain ul { padding-left: 1.3rem; font-size: .875rem; }

@@ -1,3 +1,4 @@
+import { readFile, writeFile } from 'node:fs/promises';
 import { test, expect } from '@playwright/test';
 
 test('opens a diagram, properties and the required attribution', async ({ page }) => {
@@ -18,7 +19,7 @@ test('exports and reopens BPMN and protects unsaved edits', async ({ page }) => 
   const path = await download.path();
   expect(path).not.toBeNull();
   await page.locator('input[type=file]').setInputFiles(path!);
-  await expect(page.locator('.document')).toContainText('Untitled');
+  await expect(page.locator('.document')).not.toContainText('Unsaved changes');
   const general = page.getByText('General', { exact: true });
   await general.click();
   const name = page.getByLabel('Name', { exact: true });
@@ -28,4 +29,124 @@ test('exports and reopens BPMN and protects unsaved edits', async ({ page }) => 
   await page.getByRole('button', { name: 'New', exact: true }).click();
   await expect(name).toHaveValue('Order review');
   await expect(page.locator('.document')).toContainText('Unsaved changes');
+});
+
+test('creates a typed field and preserves it in exported BPMN', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Field ID').fill('requesterId');
+  await page.getByRole('button', { name: 'Add field' }).click();
+  await expect(page.locator('.domain li input').first()).toHaveValue('requesterId');
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export BPMN' }).click();
+  const path = await (await downloadPromise).path();
+  expect(path).not.toBeNull();
+  const xml = await readFile(path!, 'utf8');
+  expect(xml).toContain('xmlns:xsd="http://www.w3.org/2001/XMLSchema"');
+  expect(xml).toContain('structureRef="xsd:string"');
+  await page.locator('input[type=file]').setInputFiles(path!);
+  await expect(page.locator('.domain li input').first()).toHaveValue('requesterId');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('edits role, personal assignment and task mappings in an order model', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');
+  await page.locator('[data-element-id="reviewOrder"]').first().click();
+  await expect(page.getByLabel('Potential owner role')).toHaveValue('reviewer');
+  await page.getByLabel('Assigned person field').selectOption('requesterId');
+  await page.getByLabel('Add input mapping').selectOption('requesterId');
+  const field = page.locator('.domain li input[value="requesterId"]');
+  await field.fill('requesterAccount');
+  await field.blur();
+  await expect(page.getByLabel('Assigned person field')).toHaveValue('requesterAccount');
+  await expect(page.locator('.document')).toContainText('Unsaved changes');
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export BPMN' }).click();
+  const path = await (await downloadPromise).path();
+  expect(path).not.toBeNull();
+  if (process.env.MODELER_TEST_EXPORT) await writeFile(process.env.MODELER_TEST_EXPORT, await readFile(path!));
+  await page.locator('input[type=file]').setInputFiles(path!);
+  await expect(page.locator('.document')).not.toContainText('order-approval');
+  await page.locator('[data-element-id="reviewOrder"]').first().click();
+  await expect(page.getByLabel('Potential owner role')).toHaveValue('reviewer');
+  await expect(page.getByLabel('Assigned person field')).toHaveValue('requesterAccount');
+  await expect(page.getByLabel('Assigned person field')).toHaveValue('requesterAccount');
+});
+
+test('creates a service binding and a complete task I/O specification', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Field ID').fill('amount');
+  await page.getByRole('button', { name: 'Add field' }).click();
+  await page.getByRole('button', { name: 'Create service task' }).click();
+  await page.locator('.djs-container').click({ position: { x: 400, y: 220 } });
+  // diagram-js suppresses ghost clicks for 400 ms after interactive creation.
+  await page.waitForTimeout(450);
+  const taskId = await page.locator('.djs-shape.selected').getAttribute('data-element-id');
+  expect(taskId).toBeTruthy();
+  const handler = page.getByLabel('Handler key');
+  await expect(handler).toBeVisible();
+  await handler.fill('calculate');
+  await handler.blur();
+  await page.getByLabel('Add input mapping').selectOption('amount');
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export BPMN' }).click();
+  const path = await (await downloadPromise).path();
+  const xml = await readFile(path!, 'utf8');
+  expect(xml).toContain(`serviceTask id="${taskId}"`);
+  expect(xml).toContain('getriebe:handler="calculate"');
+  expect(xml).toContain('xmlns:getriebe="https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1"');
+  expect(xml).toContain('<bpmn:inputSet');
+  expect(xml).toContain('<bpmn:outputSet');
+  await page.locator('input[type=file]').setInputFiles(path!);
+  await expect(page.locator('.document')).not.toContainText('Untitled');
+  const reopened = page.locator(`.djs-shape[data-element-id="${taskId}"]`);
+  if (!(await reopened.getAttribute('class'))?.includes('selected')) await reopened.locator('.djs-hit').click({ position: { x: 80, y: 65 } });
+  await expect(page.locator(`.djs-shape[data-element-id="${taskId}"]`)).toHaveClass(/selected/);
+  await expect(page.getByLabel('Handler key')).toHaveValue('calculate');
+});
+
+test('reports an unsupported imported task and selects it', async ({ page }) => {
+  await page.goto('/');
+  const source = await readFile('test/fixtures/order-approval.bpmn', 'utf8');
+  const xml = source.replace('<bpmn:userTask id="reviewOrder"', '<bpmn:manualTask id="reviewOrder"').replace('</bpmn:userTask>', '</bpmn:manualTask>');
+  await page.locator('input[type=file]').setInputFiles({ name: 'unsupported.bpmn', mimeType: 'application/xml', buffer: Buffer.from(xml) });
+  const finding = page.getByRole('button', { name: /ManualTask is outside/ });
+  await expect(finding).toBeVisible();
+  await finding.click();
+  await expect(page.locator('.djs-shape[data-element-id="reviewOrder"]')).toHaveClass(/selected/);
+});
+
+test('keeps diagram controls available at a larger tablet size', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Create user task' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Powered by bpmn.io' })).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'New', exact: true })).toBeFocused();
+});
+
+
+test('undo and redo preserve a complete field change', async ({ page }) => {
+  await page.goto('/');
+  await page.getByLabel('Field ID').fill('customer');
+  await page.getByRole('button', { name: 'Add field' }).click();
+  await expect(page.locator('.domain li input').first()).toHaveValue('customer');
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(page.locator('.domain li input')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await expect(page.locator('.domain li input').first()).toHaveValue('customer');
+});
+
+test('restricts palette, context pad and replacement choices', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Create intermediate/boundary event' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Create task', exact: true })).toHaveCount(0);
+  await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');
+  await expect(page.locator('.document')).toContainText('order-approval');
+  await page.locator('[data-element-id="reviewOrder"]').first().click();
+  await expect(page.getByTitle('Append task', { exact: true })).toHaveCount(0);
+  await expect(page.getByTitle('Append intermediate/boundary event')).toHaveCount(0);
+  await page.getByTitle('Change element', { exact: true }).click();
+  await expect(page.locator('[data-id="replace-with-manual-task"]')).toHaveCount(0);
+  await expect(page.locator('[data-id="replace-with-service-task"]')).toBeVisible();
 });

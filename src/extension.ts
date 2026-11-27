@@ -1,0 +1,7 @@
+export const getriebeExtension = {
+  name: 'Getriebe',
+  uri: 'https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1',
+  prefix: 'getriebe',
+  xml: { tagAlias: 'lowerCase' },
+  types: [{ name: 'ServiceBinding', extends: ['bpmn:ServiceTask'], properties: [{ name: 'handler', isAttr: true, type: 'String' }] }],
+};
