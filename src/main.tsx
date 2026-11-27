@@ -6,12 +6,14 @@ import { BpmnPropertiesPanelModule, BpmnPropertiesProviderModule } from 'bpmn-js
 import 'bpmn-js/dist/assets/diagram-js.css';
 import 'bpmn-js/dist/assets/bpmn-font/css/bpmn.css';
 import '@bpmn-io/properties-panel/assets/properties-panel.css';
-import { profileModule } from './profile';
+import { createProfileModule, defaultFeatures } from './profile';
 import { DomainPanel } from './domain';
 import { getriebeExtension } from './extension';
+import { Connection } from './connection';
+import { ServerClient, readProfile, type CapabilityReport } from './server';
 import './style.css';
 
-type Semantic = { $type: string; id?: string; eventDefinitions?: unknown[]; flowElements?: Semantic[]; rootElements?: Semantic[] };
+type Semantic = { $type: string; id?: string; eventDefinitions?: unknown[]; flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; loopCharacteristics?: unknown; conditionExpression?: unknown };
 type DiagramElement = { id: string; businessObject: Semantic };
 type Finding = { id: string; message: string; selectable: boolean };
 
@@ -23,14 +25,38 @@ function App() {
   const dirty = useRef(false);
   const ready = useRef(false);
   const revision = useRef(0);
+  const refreshFindings = useRef<() => void>(() => {});
+  const profile = useRef({ features: new Set(defaultFeatures) });
   const [editor, setEditor] = useState<BpmnModeler | null>(null);
   const [changed, setChanged] = useState(false);
   const [error, setError] = useState('');
   const [name, setName] = useState('Untitled');
   const [busy, setBusy] = useState(false);
+  const [serverBusy, setServerBusy] = useState(false);
+  const [profileLabel, setProfileLabel] = useState('Bundled default profile');
   const [history, setHistory] = useState({ undo: false, redo: false });
   const [findings, setFindings] = useState<Finding[]>([]);
   function setDirty(value: boolean) { dirty.current = value; setChanged(value); }
+  function applyProfile(report: CapabilityReport | undefined, label: string) {
+    profile.current.features = new Set(report ? report.features.filter(feature => feature.status === 'supported').map(feature => feature.id) : defaultFeatures);
+    setProfileLabel(label);
+    refreshFindings.current();
+    const current = modeler.current;
+    if (current) {
+      (current.get('contextPad') as { close(): void }).close();
+      (current.get('popupMenu') as { close(): void }).close();
+      // diagram-js exposes no public palette refresh API; version-pinned and covered by browser tests.
+      (current.get('palette') as { _update(): void })._update();
+    }
+  }
+  async function getXml(): Promise<string> { const result = await modeler.current?.saveXML({ format: true }); if (!result?.xml) throw new Error('No BPMN XML is available.'); return result.xml; }
+  async function replaceXml(xml: string, label: string): Promise<boolean> {
+    if (!modeler.current || !mayReplace()) return false;
+    const previous = await getXml(); ready.current = false;
+    try { await modeler.current.importXML(xml); setName(label); setDirty(true); return true; }
+    catch (error) { await modeler.current.importXML(previous); throw error; }
+    finally { ready.current = true; }
+  }
   function prepareNew(instance: BpmnModeler) {
     const root = (instance.get('canvas') as { getRootElement(): { businessObject: { $parent?: object } } }).getRootElement();
     const modeling = instance.get('modeling') as { updateModdleProperties(element: unknown, target: object, values: object): void };
@@ -40,28 +66,32 @@ function App() {
   }
   useEffect(() => {
     if (!canvas.current || !panel.current) return;
-    const instance = new BpmnModeler({ container: canvas.current, moddleExtensions: { getriebe: getriebeExtension }, propertiesPanel: { parent: panel.current }, additionalModules: [BpmnPropertiesPanelModule, BpmnPropertiesProviderModule, profileModule] });
+    const instance = new BpmnModeler({ container: canvas.current, moddleExtensions: { getriebe: getriebeExtension }, propertiesPanel: { parent: panel.current }, additionalModules: [BpmnPropertiesPanelModule, BpmnPropertiesProviderModule, createProfileModule(profile.current)] });
     modeler.current = instance;
     const events = instance.get('eventBus') as { on(name: string, listener: () => void): void };
     const inspect = () => {
       const registry = instance.get('elementRegistry') as { get(id: string): DiagramElement | undefined };
       const definitions = instance.getDefinitions() as Semantic | undefined;
-      const allowed = new Set(['bpmn:StartEvent', 'bpmn:EndEvent', 'bpmn:UserTask', 'bpmn:ServiceTask', 'bpmn:ExclusiveGateway', 'bpmn:ParallelGateway', 'bpmn:SequenceFlow', 'bpmn:DataObject']);
-      const nodes = (definitions?.rootElements ?? []).filter(element => element.$type === 'bpmn:Process').flatMap(process => process.flowElements ?? []);
+      const allowed = new Set(['bpmn:StartEvent', 'bpmn:EndEvent', 'bpmn:UserTask', 'bpmn:ServiceTask', 'bpmn:ExclusiveGateway', 'bpmn:ParallelGateway', 'bpmn:SequenceFlow', 'bpmn:DataObject', 'bpmn:Property']);
+      const capability: Record<string, string> = { 'bpmn:StartEvent': 'sequence', 'bpmn:EndEvent': 'sequence', 'bpmn:SequenceFlow': 'sequence', 'bpmn:UserTask': 'user-task', 'bpmn:ServiceTask': 'service-task', 'bpmn:ExclusiveGateway': 'xor', 'bpmn:ParallelGateway': 'and', 'bpmn:DataObject': 'typed-data', 'bpmn:Property': 'typed-data' };
+      const nodes = (definitions?.rootElements ?? []).filter(element => element.$type === 'bpmn:Process').flatMap(process => [...(process.flowElements ?? []), ...(process.properties ?? [])]);
       setFindings(nodes.flatMap(element => {
         const type = element.$type;
         const eventWithDefinition = ['bpmn:StartEvent', 'bpmn:EndEvent'].includes(type) && (element.eventDefinitions?.length ?? 0) > 0;
-        if (allowed.has(type) && !eventWithDefinition) return [];
+        const missing = [capability[type], element.loopCharacteristics ? 'activity-loop' : undefined, element.conditionExpression ? 'expressions' : undefined, element.resources?.some(resource => resource.$type === 'bpmn:HumanPerformer') ? 'personal-assignment' : undefined].filter((feature): feature is string => !!feature && !profile.current.features.has(feature));
+        if (allowed.has(type) && !eventWithDefinition && missing.length === 0) return [];
         const elementId = element.id ?? '(no ID)';
-        return [{ id: elementId, message: `${type.replace('bpmn:', '')} is outside the supported profile.`, selectable: !!element.id && !!registry.get(element.id) }];
+        const message = !allowed.has(type) || eventWithDefinition ? `${type.replace('bpmn:', '')} is outside the supported profile.` : `Required capability unavailable: ${missing.join(', ')}.`;
+        return [{ id: elementId, message, selectable: !!element.id && !!registry.get(element.id) }];
       }));
     };
+    refreshFindings.current = inspect;
     events.on('commandStack.changed', () => { if (ready.current) { revision.current += 1; setDirty(true); } const stack = instance.get('commandStack') as { canUndo(): boolean; canRedo(): boolean }; setHistory({ undo: stack.canUndo(), redo: stack.canRedo() }); inspect(); });
     events.on('import.done', inspect);
-    void instance.createDiagram().then(() => { prepareNew(instance); ready.current = true; setEditor(instance); }).catch((reason: unknown) => setError(String(reason)));
+    void instance.createDiagram().then(() => { prepareNew(instance); ready.current = true; setEditor(instance); const target = new ServerClient('/api/v1'); const cached = readProfile(target.identity); if (cached) applyProfile(cached.report, `Last known profile for endpoint ${cached.identity}, captured ${cached.capturedAt}; the server behind it may have changed`); }).catch((reason: unknown) => setError(String(reason)));
     const beforeUnload = (event: BeforeUnloadEvent) => { if (dirty.current) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', beforeUnload);
-    return () => { ready.current = false; modeler.current = null; window.removeEventListener('beforeunload', beforeUnload); instance.destroy(); };
+    return () => { refreshFindings.current = () => {}; ready.current = false; modeler.current = null; window.removeEventListener('beforeunload', beforeUnload); instance.destroy(); };
   }, []);
   function mayReplace() { return !dirty.current || window.confirm('Discard unsaved changes?'); }
   async function newDiagram() {
@@ -97,6 +127,6 @@ function App() {
     } catch (reason) { setError(`Could not export file: ${String(reason)}`); }
     finally { setBusy(false); }
   }
-  return <main className="workspace"><header className="bar"><div><strong>Getriebe</strong><span className="product">Modeler</span></div><span className="document">{name}{changed ? ' • Unsaved changes' : ''}</span><span className="status">Offline</span><Button disabled={busy} onClick={() => void newDiagram()}>New</Button><Button disabled={busy} onClick={() => file.current?.click()}>Open</Button><input ref={file} type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden onChange={event => { const selected = event.target.files?.[0]; event.target.value = ''; void openFile(selected); }}/><Button disabled={busy} onClick={() => void exportFile()}>Export BPMN</Button><Button disabled={busy || !history.undo} onClick={() => (modeler.current?.get('commandStack') as { undo(): void } | undefined)?.undo()}>Undo</Button><Button disabled={busy || !history.redo} onClick={() => (modeler.current?.get('commandStack') as { redo(): void } | undefined)?.redo()}>Redo</Button></header><div className="editor" inert={busy}><div className="canvas" ref={canvas} aria-label="BPMN diagram"/><aside className="properties" aria-label="Properties">{editor && <DomainPanel modeler={editor}/>}<div ref={panel}/></aside></div><section className="findings" aria-label="Profile findings"><strong>Bundled profile</strong><span>Local checks are incomplete. Validate with a server before deployment.</span>{findings.map(finding => finding.selectable ? <button key={finding.id} onClick={() => { const registry = modeler.current?.get('elementRegistry') as { get(id: string): DiagramElement | undefined } | undefined; const target = registry?.get(finding.id); if (target) { const selection = modeler.current?.get('selection') as { select(element: DiagramElement): void }; selection.select(target); } }}>{finding.message} ({finding.id})</button> : <span key={finding.id}>{finding.message} ({finding.id}; no diagram element)</span>)}</section>{error && <p role="alert">{error}</p>}</main>;
+  return <main className="workspace"><header className="bar"><div><strong>Getriebe</strong><span className="product">Modeler</span></div><span className="document">{name}{changed ? ' • Unsaved changes' : ''}</span><Button disabled={busy || serverBusy} onClick={() => void newDiagram()}>New</Button><Button disabled={busy || serverBusy} onClick={() => file.current?.click()}>Open</Button><input ref={file} type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden onChange={event => { const selected = event.target.files?.[0]; event.target.value = ''; void openFile(selected); }}/><Button disabled={busy || serverBusy} onClick={() => void exportFile()}>Export BPMN</Button><Button disabled={busy || serverBusy || !history.undo} onClick={() => (modeler.current?.get('commandStack') as { undo(): void } | undefined)?.undo()}>Undo</Button><Button disabled={busy || serverBusy || !history.redo} onClick={() => (modeler.current?.get('commandStack') as { redo(): void } | undefined)?.redo()}>Redo</Button></header>{editor && <Connection modeler={editor} applyProfile={applyProfile} getXml={getXml} replaceXml={replaceXml} setBusy={setServerBusy}/>}<div className="editor" inert={busy || serverBusy}><div className="canvas" ref={canvas} aria-label="BPMN diagram"/><aside className="properties" aria-label="Properties">{editor && <DomainPanel modeler={editor} features={profile.current.features}/>}<div ref={panel}/></aside></div><section className="findings" aria-label="Profile findings"><strong>{profileLabel}</strong><span>Local checks are incomplete. Validate with a server before deployment.</span>{findings.map(finding => finding.selectable ? <button key={finding.id} onClick={() => { const registry = modeler.current?.get('elementRegistry') as { get(id: string): DiagramElement | undefined } | undefined; const target = registry?.get(finding.id); if (target) { const selection = modeler.current?.get('selection') as { select(element: DiagramElement): void }; selection.select(target); } }}>{finding.message} ({finding.id})</button> : <span key={finding.id}>{finding.message} ({finding.id}; no diagram element)</span>)}</section>{error && <p role="alert">{error}</p>}</main>;
 }
 createRoot(document.getElementById('root')!).render(<App />);
