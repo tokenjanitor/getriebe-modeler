@@ -2,11 +2,26 @@
 
 An experimental BPMN modeler for Getriebe. This project is an investigation and does not offer a compatibility guarantee.
 
-Requires Node.js 24 and npm. Run `npm ci`, then `npm run dev`. Run `npm run build` to type-check and build the application. Open the local address printed by Vite.
+Requires Node.js 24 and npm. Run `npm ci`, then use the scripts below.
+For local modeling, run `npm run dev` and open the address printed by Vite.
+
+| Command | Runs |
+| --- | --- |
+| `npm run dev` | Start the Vite development server on loopback. |
+| `npm run build` | Type-check and bundle the application. |
+| `npm run check` | Run lint, type-check, and run the default browser suite. |
+| `npm test` | Run the local and simulated-response Playwright tests once. |
+| `npm run test:ui` | Open Playwright's interactive runner. |
+| `npm run test:install` | Install Playwright's Chromium browser. |
+| `npm run test:integration` | Run the real-server browser cases against the explicit proxy target. |
+| `npm run typecheck` | Type-check the application, tests, and tool configuration. |
+| `npm run lint` | Run the configured Biome correctness and suspicious-code rules. |
+| `npm run format` | Apply Biome formatting to project source, tests, and configuration. |
 
 The editor uses bpmn-js and its properties panel. The bpmn.io attribution must remain fully visible; see the installed bpmn-js license. The current application is a development foundation and does not yet implement the Getriebe modeling profile or server integration.
 
-Run `npx playwright install chromium` once, then `npm test` for the browser smoke test. It checks that the editor, properties panel and bpmn.io attribution are visible. See [third-party licenses](THIRD-PARTY.md) before distributing a build.
+Run `npm run test:install` once before testing in a fresh environment, then
+use `npm test` for the browser tests. It checks that the editor, properties panel and bpmn.io attribution are visible. See [third-party licenses](THIRD-PARTY.md) before distributing a build.
 
 The project's own code is licensed under MIT OR Apache-2.0. Third-party
 components retain their own licenses and conditions; see
@@ -77,7 +92,7 @@ proxies `/api/v1` through Vite so browser and API use the same origin. The
 production deployment must supply its own same-origin routing. Do not expose a
 demo server or its accounts to a network. To run the real-server tests, start
 an isolated demo Getriebe server with its own disposable database, then run
-`GETRIEBE_INTEGRATION=1 GETRIEBE_DEV_PROXY=http://127.0.0.1:3000 npm test`.
+`GETRIEBE_DEV_PROXY=http://127.0.0.1:3000 npm run test:integration`.
 These tests sign in with demo accounts and create model versions in that test
 database; never target a server containing valuable data. `npm test` alone
 skips those tests and runs the local and simulated-response checks.
