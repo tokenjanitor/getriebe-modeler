@@ -1,5 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { test, expect } from '@playwright/test';
+import { selectFlow } from './diagram';
 
 test('opens a diagram, properties and the required attribution', async ({ page }) => {
   const errors: string[] = [];
@@ -149,4 +150,59 @@ test('restricts palette, context pad and replacement choices', async ({ page }) 
   await page.getByTitle('Change element', { exact: true }).click();
   await expect(page.locator('[data-id="replace-with-manual-task"]')).toHaveCount(0);
   await expect(page.locator('[data-id="replace-with-service-task"]')).toBeVisible();
+});
+
+test('edits conditions and the default path of an XOR split', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');
+  await expect(page.locator('.document')).toHaveText('order-approval');
+  await page.locator('[data-element-id="approvedReview_label"]').click();
+  const condition = page.getByRole('textbox', { name: 'Condition expression' });
+  await expect(condition).toHaveValue('approved');
+  await condition.fill('not(approved)');
+  await condition.blur();
+  const fallback = page.getByRole('checkbox', { name: 'Default path' });
+  await fallback.check();
+  await expect(condition).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(fallback).not.toBeChecked();
+  await expect(condition).toHaveValue('not(approved)');
+  await fallback.check();
+  await selectFlow(page, 'needsChanges');
+  await expect(fallback).not.toBeChecked();
+  await condition.fill('approved');
+  await condition.blur();
+
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export BPMN' }).click();
+  const xml = await readFile((await (await download).path())!, 'utf8');
+  expect(xml).toMatch(/id="reviewChoice"[^>]*default="approvedReview"/);
+  expect(xml).toMatch(/id="approvedReview"[^>]*\/>/);
+  expect(xml).toMatch(/id="needsChanges"[^>]*>\s*<bpmn:conditionExpression[^>]*>approved<\/bpmn:conditionExpression>/);
+});
+
+test('diagnoses imported multi-instance behavior independently of standard loops', async ({ page }) => {
+  await page.goto('/');
+  const source = await readFile('test/fixtures/order-approval.bpmn', 'utf8');
+  const xml = source.replace('</bpmn:userTask>', '<bpmn:multiInstanceLoopCharacteristics /></bpmn:userTask>');
+  await page.locator('input[type=file]').setInputFiles({ name: 'multi-instance.bpmn', mimeType: 'application/xml', buffer: Buffer.from(xml) });
+  await expect(page.getByRole('button', { name: /Multi-instance.*reviewOrder/i })).toBeVisible();
+});
+
+
+test('remaps a compatible field without changing the task port', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');
+  await expect(page.locator('.document')).toHaveText('order-approval');
+  await page.locator('.djs-shape[data-element-id="reviseOrder"]').click();
+  const amountOutput = page.getByRole('combobox', { name: 'amount maps to', exact: true }).last();
+  await expect(amountOutput.locator('option[value="withdraw"]')).toBeDisabled();
+  const withdrawal = page.getByRole('combobox', { name: 'withdraw maps to' });
+  await expect(withdrawal.locator('option[value="approved"]')).toBeEnabled();
+  await withdrawal.selectOption('approved');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export BPMN' }).click();
+  const xml = await readFile((await (await download).path())!, 'utf8');
+  expect(xml).toMatch(/<bpmn:dataOutput id="withdrawOrder"(?=[^>]*name="withdraw")(?=[^>]*itemSubjectRef="BooleanValue")/);
+  expect(xml).toMatch(/<bpmn:sourceRef>withdrawOrder<\/bpmn:sourceRef>\s*<bpmn:targetRef>approved<\/bpmn:targetRef>/);
 });

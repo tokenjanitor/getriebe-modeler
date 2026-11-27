@@ -36,3 +36,6 @@ button { font: inherit; cursor: pointer; }
 .report h2, .report h3 { font-size: .95rem; margin: .5rem 0; }
 .report ul { padding-left: 1.25rem; }
 .domain fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.domain .default-path { display: flex; align-items: center; gap: .4rem; }
+.domain .default-path input { width: auto; margin: 0; }
+.domain textarea { display: block; width: 100%; min-height: 4rem; margin-top: .25rem; padding: .4rem; font: inherit; resize: vertical; }

@@ -23,7 +23,11 @@ The bundled profile offers none start and end events, exclusive and parallel
 gateways, user and service tasks, and sequence flows. The Getriebe properties
 section can add and edit scalar process fields, define role keys, set a user
 task's potential owner and person field, configure a service handler, and add
-or change direct task mappings. Unsupported association forms and multiple
+or change direct task mappings. Remapping keeps the port name and type and
+requires a matching field type. Each task output maps to a distinct field.
+Select an outgoing path of an XOR split to edit its condition or mark it as
+the default. Changing the default removes the condition from that path.
+Unsupported association forms and multiple
 I/O sets are not rewritten. Changing a field ID or type may require updating
 expressions; the editor does not rewrite arbitrary expression text.
 

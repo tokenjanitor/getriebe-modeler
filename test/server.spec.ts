@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { test, expect } from '@playwright/test';
+import { selectFlow } from './diagram';
 
 test.skip(process.env.GETRIEBE_INTEGRATION !== '1', 'Requires an isolated configured Getriebe server');
 
@@ -20,6 +21,24 @@ test('signs in, validates, deploys and reloads the exact BPMN version', async ({
   await page.locator('[data-element-id="reviewOrder"]').first().click();
   await page.getByLabel('Assigned person field').selectOption('requesterId');
   await expect(page.locator('.document')).toContainText('Unsaved changes');
+
+  await selectFlow(page, 'approvedReview');
+  await page.getByRole('checkbox', { name: 'Default path' }).check();
+  await selectFlow(page, 'needsChanges');
+  const condition = page.getByRole('textbox', { name: 'Condition expression' });
+  await condition.fill('not(approved)');
+  await condition.blur();
+  await page.locator('.djs-shape[data-element-id="reviseOrder"]').click();
+  await page.getByRole('combobox', { name: 'withdraw maps to' }).selectOption('approved');
+
+  const models = page.getByRole('combobox', { name: 'Model', exact: true });
+  await models.selectOption({ label: 'orderApproval' });
+  const versions = page.getByRole('combobox', { name: 'Version', exact: true });
+  await expect(versions).toBeEnabled();
+  const versionOptions = versions.locator('option');
+  await expect(versionOptions).not.toHaveCount(1);
+  const previousCount = await versionOptions.count();
+
   const deployment = page.waitForRequest(request => request.url().endsWith('/api/v1/deployments') && request.method() === 'POST');
   await page.getByRole('button', { name: 'Validate and deploy' }).click();
   const submitted = (await deployment).postData();
@@ -27,9 +46,7 @@ test('signs in, validates, deploys and reloads the exact BPMN version', async ({
   await expect(page.getByText(/Deployed version/)).toBeVisible();
   await expect(page.locator('.document')).toContainText('Unsaved changes');
   await expect(page.getByRole('heading', { name: 'Validation: deployable' })).toBeVisible();
-  await page.getByRole('combobox', { name: 'Model', exact: true }).selectOption({ label: 'orderApproval' });
-  const versionOptions = page.getByRole('combobox', { name: 'Version', exact: true }).locator('option');
-  await expect(versionOptions).not.toHaveCount(1);
+  await expect(versionOptions).toHaveCount(previousCount + 1);
   const newest = await versionOptions.last().getAttribute('value');
   expect(newest).toBeTruthy();
   await page.getByRole('combobox', { name: 'Version', exact: true }).selectOption(newest!);

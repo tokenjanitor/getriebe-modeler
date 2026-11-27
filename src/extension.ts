@@ -1,3 +1,5 @@
+export const expressionLanguage = 'https://tokenjanitor.github.io/getriebe/languages/expression/v1';
+
 export const getriebeExtension = {
   name: 'Getriebe',
   uri: 'https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1',

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type BpmnModeler from 'bpmn-js/lib/Modeler';
+import { expressionLanguage } from './extension';
 
 type Obj = {
   $type: string; get?(key: string): unknown; $parent?: Obj; $attrs?: Record<string, string>; 'getriebe:handler'?: string;
@@ -9,8 +10,9 @@ type Obj = {
   ioSpecification?: Obj; dataInputs?: Obj[]; dataOutputs?: Obj[]; inputSets?: Obj[]; outputSets?: Obj[];
   dataInputRefs?: Obj[]; dataOutputRefs?: Obj[]; dataInputAssociations?: Obj[]; dataOutputAssociations?: Obj[];
   sourceRef?: Obj[]; targetRef?: Obj; transformation?: Obj; assignment?: Obj[];
+  default?: Obj; conditionExpression?: Obj; language?: string;
 };
-type Element = { id: string; businessObject: Obj };
+type Element = { id: string; businessObject: Obj; source?: Element; labelTarget?: Element };
 type Modeling = { updateModdleProperties(element: Element, target: Obj, values: object): void };
 type Factory = { create(type: string, values?: object): Obj; ids: { assigned(id: string): unknown } };
 type Command = { cmd: string; context: object };
@@ -22,6 +24,23 @@ type Canvas = { getRootElement(): Element };
 function id(prefix: string): string { return `${prefix}_${crypto.randomUUID().replaceAll('-', '')}`; }
 function validId(value: string): boolean { return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value); }
 function parent(child: Obj, container: Obj): Obj { child.$parent = container; return child; }
+
+const xsdNamespace = 'http://www.w3.org/2001/XMLSchema';
+const scalarTypes = new Set(['string', 'boolean', 'long', 'decimal']);
+
+function scalarType(item: Obj | undefined): string | undefined {
+  const reference = item?.structureRef;
+  if (!reference) return;
+  const [first, second, extra] = reference.split(':');
+  if (extra !== undefined) return;
+  const name = second ?? first;
+  if (!scalarTypes.has(name)) return;
+  const attribute = second === undefined ? 'xmlns' : `xmlns:${first}`;
+  for (let scope: Obj | undefined = item; scope; scope = scope.$parent) {
+    const uri = scope.$attrs?.[attribute];
+    if (uri !== undefined) return uri === xsdNamespace ? name : undefined;
+  }
+}
 
 export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; features: Set<string> }) {
   const [, render] = useState(0);
@@ -39,11 +58,17 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   const process = root?.businessObject;
   if (!process || process.$type !== 'bpmn:Process' || !process.$parent) return <section className="domain"><h2>Getriebe properties</h2><p>Open an executable process to edit its fields.</p></section>;
   const definitions = process.$parent;
-  const current = (modeler.get('selection') as Selection).get()[0];
+  const selection = (modeler.get('selection') as Selection).get()[0];
+  const current = selection?.labelTarget ?? selection;
+  const flow = current?.businessObject;
+  const gateway = current?.source?.businessObject;
+  const xorPath = flow?.$type === 'bpmn:SequenceFlow' && gateway?.$type === 'bpmn:ExclusiveGateway'
+    && (process.flowElements?.filter(element => element.$type === 'bpmn:SequenceFlow'
+      && element.get?.('sourceRef') === gateway).length ?? 0) > 1 ? { flow, gateway } : undefined;
   const task = current && ['bpmn:UserTask', 'bpmn:ServiceTask'].includes(current.businessObject.$type) ? current : undefined;
   const factory = modeler.get('moddle') as Factory;
   const modeling = modeler.get('modeling') as Modeling;
-  const change = (target: Obj, properties: object): Command => ({ cmd: 'element.updateModdleProperties', context: { element: root, moddleElement: target, properties } });
+  const change = (target: Obj, properties: object, element = root): Command => ({ cmd: 'element.updateModdleProperties', context: { element, moddleElement: target, properties } });
   const claim = (object: Obj, claiming = true): Command => ({ cmd: 'id.updateClaim', context: { id: object.id, element: object, claiming } });
   const execute = (commands: Command[]) => (modeler.get('commandStack') as CommandStack).execute('properties-panel.multi-command-executor', commands);
   const fields = [...(process.properties ?? []), ...(process.flowElements ?? []).filter(item => item.$type === 'bpmn:DataObject')];
@@ -55,12 +80,12 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     if (!validId(fieldName) || existing.has(fieldName) || !!factory.ids.assigned(fieldName)) { setError('Choose a unique field ID starting with a letter or underscore.'); return; }
     const type = parent(factory.create('bpmn:ItemDefinition', { id: id('Item'), structureRef: `xsd:${fieldType}` }), definitions);
     const field = parent(factory.create('bpmn:Property', { id: fieldName, itemSubjectRef: type }), process);
-    execute([claim(type), claim(field), change(definitions, { rootElements: [...(definitions.rootElements ?? []), type], 'xmlns:xsd': 'http://www.w3.org/2001/XMLSchema' }), change(process, { properties: [...(process.properties ?? []), field] })]);
+    execute([claim(type), claim(field), change(definitions, { rootElements: [...(definitions.rootElements ?? []), type], 'xmlns:xsd': xsdNamespace }), change(process, { properties: [...(process.properties ?? []), field] })]);
     setFieldName('');
   }
   function changeType(field: Obj, kind: string) {
     const type = parent(factory.create('bpmn:ItemDefinition', { id: id('Item'), structureRef: `xsd:${kind}` }), definitions);
-    const changes = [claim(type), change(definitions, { rootElements: [...(definitions.rootElements ?? []), type], 'xmlns:xsd': 'http://www.w3.org/2001/XMLSchema' }), change(field, { itemSubjectRef: type })];
+    const changes = [claim(type), change(definitions, { rootElements: [...(definitions.rootElements ?? []), type], 'xmlns:xsd': xsdNamespace }), change(field, { itemSubjectRef: type })];
     for (const activity of process.flowElements ?? []) {
       for (const association of activity.dataInputAssociations ?? []) if (association.sourceRef?.[0] === field && association.targetRef) changes.push(change(association.targetRef, { itemSubjectRef: type }));
       for (const association of activity.dataOutputAssociations ?? []) if (association.targetRef === field && association.sourceRef?.[0]) changes.push(change(association.sourceRef[0], { itemSubjectRef: type }));
@@ -103,20 +128,67 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     }
     modeling.updateModdleProperties(task, bo, { resources: retained });
   }
+  function canMap(direction: 'input' | 'output', association: Obj, field: Obj): boolean {
+    const port = direction === 'input' ? association.targetRef : association.sourceRef?.[0];
+    if (!port?.itemSubjectRef || !field.itemSubjectRef) return false;
+    const kind = scalarType(port.itemSubjectRef);
+    if (!kind || kind !== scalarType(field.itemSubjectRef)) {
+      return false;
+    }
+    return direction === 'input' || !task?.businessObject.dataOutputAssociations?.some(
+      other => other !== association && other.targetRef === field,
+    );
+  }
+
   function changeMapping(direction: 'input' | 'output', association: Obj, fieldId: string) {
     const field = fields.find(item => item.id === fieldId);
-    if (!task || !field?.itemSubjectRef) return;
-    if (association.sourceRef?.length !== 1 || association.transformation || (association.assignment?.length ?? 0) > 0) { setError('This mapping uses an unsupported form and cannot be edited here.'); return; }
-    const port = direction === 'input' ? association.targetRef : association.sourceRef?.[0];
-    if (!port) { setError('This mapping uses an unsupported form and cannot be edited here.'); return; }
-    execute([change(port, { itemSubjectRef: field.itemSubjectRef, name: field.id }), change(association, direction === 'input' ? { sourceRef: [field] } : { targetRef: field })]);
+    if (!task || !field) return;
+    if (association.sourceRef?.length !== 1 || association.transformation || (association.assignment?.length ?? 0) > 0) {
+      setError('This mapping uses an unsupported form and cannot be edited here.');
+      return;
+    }
+    if (!canMap(direction, association, field)) {
+      setError('Choose a field with the same type as the port. Each output must map to a different field.');
+      return;
+    }
+    setError('');
+    modeling.updateModdleProperties(task, association, direction === 'input'
+      ? { sourceRef: [field] }
+      : { targetRef: field });
   }
+
+  function setDefaultPath(checked: boolean) {
+    if (!xorPath || !current?.source) return;
+    const { flow } = xorPath;
+    const updates: Command[] = [{
+      cmd: 'element.updateProperties',
+      context: { element: current.source, properties: { default: checked ? flow : undefined } },
+    }];
+    if (checked && flow.conditionExpression) updates.push(change(flow, { conditionExpression: undefined }, current));
+    execute(updates);
+  }
+
+  function saveCondition(body: string) {
+    if (!xorPath || !current || xorPath.gateway.default === xorPath.flow) return;
+    const { flow } = xorPath;
+    const previous = flow.conditionExpression;
+    if (body === (previous?.body ?? '')) return;
+    const conditionExpression = body.trim()
+      ? parent(factory.create('bpmn:FormalExpression', { body, language: expressionLanguage }), flow)
+      : undefined;
+    modeling.updateModdleProperties(current, flow, { conditionExpression });
+  }
+
   function addMapping(direction: 'input' | 'output', fieldId: string) {
     if (!task || !fieldId) return;
     const field = fields.find(item => item.id === fieldId); if (!field?.itemSubjectRef) { setError('The selected field needs a supported type.'); return; }
     const bo = task.businessObject;
     const spec = bo.ioSpecification ?? parent(factory.create('bpmn:InputOutputSpecification'), bo);
     const isInput = direction === 'input';
+    if (!isInput && bo.dataOutputAssociations?.some(association => association.targetRef === field)) {
+      setError('An output already maps to this field.');
+      return;
+    }
     if ((spec.inputSets?.length ?? 0) > 1 || (spec.outputSets?.length ?? 0) > 1) { setError('Multiple I/O sets are unsupported; this task was not changed.'); return; }
     const ports = isInput ? spec.dataInputs : spec.dataOutputs;
     if (ports?.some(port => port.name === field.id)) { setError('A port with this name already exists.'); return; }
@@ -138,8 +210,24 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   return <section className="domain"><h2>Getriebe properties</h2>
     <details open><summary>Process fields</summary><fieldset disabled={!features.has('typed-data')}><ul>{fields.map(field => <li key={field.id}><label>Field ID <input defaultValue={field.id} key={field.id} onBlur={event => { const value = event.target.value; if (value === field.id) return; if (!validId(value) || existing.has(value) || !!factory.ids.assigned(value)) { event.target.value = field.id ?? ''; setError('Choose a unique field ID starting with a letter or underscore.'); return; } renameField(field, value); }}/></label><label>Field type <select value={field.itemSubjectRef?.structureRef?.split(':').pop() ?? ''} onChange={event => changeType(field, event.target.value)}><option value="" disabled>Unknown type</option>{['string', 'boolean', 'long', 'decimal'].map(type => <option key={type}>{type}</option>)}</select></label></li>)}</ul><form onSubmit={addField}><label>Field ID <input value={fieldName} onChange={e => setFieldName(e.target.value)} /></label><label>Type <select value={fieldType} onChange={e => setFieldType(e.target.value)}>{['string', 'boolean', 'long', 'decimal'].map(type => <option key={type}>{type}</option>)}</select></label><button>Add field</button></form></fieldset></details>
     <details><summary>Roles</summary><fieldset disabled={!features.has('user-task')}><ul>{roles.map(role => <li key={role.id}>{role.id}</li>)}</ul><form onSubmit={addRole}><label>Role key <input value={roleName} onChange={e => setRoleName(e.target.value)} /></label><button>Add role</button></form></fieldset></details>
+    {xorPath && <details open>
+      <summary>XOR path</summary>
+      <label className="default-path">
+        <input type="checkbox" checked={xorPath.gateway.default === xorPath.flow}
+          disabled={!features.has('xor')} onChange={event => setDefaultPath(event.target.checked)} />
+        Default path
+      </label>
+      {xorPath.gateway.default !== xorPath.flow && <label>
+        Condition expression
+        <textarea key={JSON.stringify([xorPath.flow.id, xorPath.flow.conditionExpression?.body])}
+          disabled={!features.has('xor') || !features.has('expressions')}
+          defaultValue={xorPath.flow.conditionExpression?.body ?? ''}
+          onBlur={event => saveCondition(event.target.value)} />
+      </label>}
+      <p>The default path has no condition. Every other path needs a Getriebe boolean expression.</p>
+    </details>}
     {task && <details open><summary>Selected task</summary>{task.businessObject.$type === 'bpmn:ServiceTask' && <label>Handler key <input disabled={!features.has('service-task')} key={task.id} defaultValue={String(task.businessObject.get?.('getriebe:handler') ?? task.businessObject['getriebe:handler'] ?? '')} onBlur={event => modeling.updateModdleProperties(task, task.businessObject, { 'getriebe:handler': event.target.value || undefined })}/></label>}{task.businessObject.$type === 'bpmn:UserTask' && <><label>Potential owner role <select disabled={!features.has('user-task')} value={selectedRole} onChange={e => setAssignment('role', e.target.value)}><option value="">None</option>{roles.map(role => <option key={role.id} value={role.id}>{role.id}</option>)}</select></label><label>Assigned person field <select disabled={!features.has('user-task') || !features.has('personal-assignment')} value={selectedPerson} onChange={e => setAssignment('person', e.target.value)}><option value="">None</option>{fields.filter(field => field.itemSubjectRef?.structureRef?.endsWith(':string')).map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></>}
-    {(['input', 'output'] as const).map(direction => <div key={direction}><strong>{direction === 'input' ? 'Inputs' : 'Outputs'}</strong><ul>{(direction === 'input' ? task.businessObject.dataInputAssociations : task.businessObject.dataOutputAssociations)?.map((association, index) => <li key={index}><label>{direction === 'input' ? association.targetRef?.name ?? association.targetRef?.id : association.sourceRef?.[0]?.name ?? association.sourceRef?.[0]?.id} maps to <select disabled={!features.has('typed-data')} value={(direction === 'input' ? association.sourceRef?.[0]?.id : association.targetRef?.id) ?? ''} onChange={event => changeMapping(direction, association, event.target.value)}><option value="">Unknown field</option>{fields.map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></li>)}</ul><label>Add {direction} mapping <select disabled={!features.has('typed-data')} value="" onChange={e => addMapping(direction, e.target.value)}><option value="">Choose a field</option>{fields.map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></div>)}</details>}
-    {!task && <p>Select a user or service task to edit assignments and mappings.</p>}{error && <p role="alert">{error}</p>}
+    {(['input', 'output'] as const).map(direction => <div key={direction}><strong>{direction === 'input' ? 'Inputs' : 'Outputs'}</strong><ul>{(direction === 'input' ? task.businessObject.dataInputAssociations : task.businessObject.dataOutputAssociations)?.map((association, index) => <li key={index}><label>{direction === 'input' ? association.targetRef?.name ?? association.targetRef?.id : association.sourceRef?.[0]?.name ?? association.sourceRef?.[0]?.id} maps to <select disabled={!features.has('typed-data')} value={(direction === 'input' ? association.sourceRef?.[0]?.id : association.targetRef?.id) ?? ''} onChange={event => changeMapping(direction, association, event.target.value)}><option value="" disabled>Unknown field</option>{fields.map(field => <option key={field.id} value={field.id} disabled={!canMap(direction, association, field)}>{field.id}</option>)}</select></label></li>)}</ul><label>Add {direction} mapping <select disabled={!features.has('typed-data')} value="" onChange={e => addMapping(direction, e.target.value)}><option value="">Choose a field</option>{fields.map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></div>)}</details>}
+    {!task && !xorPath && <p>Select a task or an outgoing XOR path to edit its properties.</p>}{error && <p role="alert">{error}</p>}
   </section>;
 }

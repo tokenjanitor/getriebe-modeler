@@ -115,3 +115,101 @@ test('reports a deployment conflict without retrying', async ({ page }) => {
   await expect(page.getByText(/^Connected to/)).toBeVisible();
   expect(attempts).toBe(1);
 });
+
+test('blocks server operations while a selected file is still being read', async ({ page }) => {
+  let validations = 0;
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/model-validations')) validations++;
+    const data = path.endsWith('/session/csrf') ? { csrfToken: 'test-token' }
+      : path.endsWith('/capabilities') ? reduced
+      : path.endsWith('/models') ? { items: [] }
+      : path.endsWith('/model-validations') ? validation : {};
+    await route.fulfill({ json: data });
+  });
+  await page.addInitScript(() => {
+    const read = File.prototype.text;
+    File.prototype.text = function () {
+      return new Promise(resolve => window.addEventListener('finish-file-read', () => resolve(read.call(this)), { once: true }));
+    };
+  });
+  await page.goto('/');
+  await page.getByLabel('Username').fill('user');
+  await page.getByLabel('Password').fill('password');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  const deploy = page.getByRole('button', { name: 'Validate and deploy' });
+  await expect(deploy).toBeEnabled();
+  await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');
+  await expect(deploy).toBeDisabled();
+  await deploy.dispatchEvent('click');
+  await page.evaluate(() => window.dispatchEvent(new Event('finish-file-read')));
+  await expect(page.locator('.document')).toHaveText('order-approval');
+  await expect(deploy).toBeEnabled();
+  expect(validations).toBe(0);
+});
+
+test('blocks a queued file change during validation and clears results on the next import', async ({ page }) => {
+  let finishValidation!: () => void;
+  const pending = new Promise<void>(resolve => { finishValidation = resolve; });
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/model-validations')) await pending;
+    const data = path.endsWith('/session/csrf') ? { csrfToken: 'test-token' }
+      : path.endsWith('/capabilities') ? reduced
+      : path.endsWith('/models') ? { items: [] }
+      : path.endsWith('/model-validations') ? validation : {};
+    await route.fulfill({ json: data });
+  });
+  await page.goto('/');
+  await page.getByLabel('Username').fill('user');
+  await page.getByLabel('Password').fill('password');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  const validate = page.getByRole('button', { name: 'Validate', exact: true });
+  await validate.click();
+  try {
+    await expect(page.getByRole('button', { name: 'Open', exact: true })).toBeDisabled();
+    await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');
+  } finally {
+    finishValidation();
+  }
+  await expect(page.getByText('Validation found blocking issues.')).toBeVisible();
+  await expect(page.locator('.document')).toHaveText('Untitled');
+  await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');
+  await expect(page.locator('.document')).toHaveText('order-approval');
+  await expect(page.locator('.report')).toHaveCount(0);
+  await expect(page.getByText('Validation found blocking issues.')).toHaveCount(0);
+});
+
+test('requires a same-origin API and uses same-origin fetch mode', async ({ page }) => {
+  await page.addInitScript(() => {
+    const send = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname.endsWith('/login')) {
+        document.documentElement.dataset.loginMode = request.mode;
+      }
+      return send(input, init);
+    };
+  });
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const data = path.endsWith('/session/csrf') ? { csrfToken: 'test-token' }
+      : path.endsWith('/capabilities') ? reduced
+      : path.endsWith('/models') ? { items: [] } : {};
+    await route.fulfill({ json: data });
+  });
+  await page.goto('/');
+  const apiPath = page.getByLabel('Same-origin API path');
+  const connect = page.getByRole('button', { name: 'Connect', exact: true });
+  await apiPath.fill('https://example.invalid/api/v1');
+  await page.getByLabel('Username').fill('user');
+  await page.getByLabel('Password').fill('password');
+  await connect.click();
+  await expect(page.getByText(/API path must be an absolute same-origin path/)).toBeVisible();
+  expect(await page.locator('html').getAttribute('data-login-mode')).toBeNull();
+  await apiPath.fill('/api/v1/');
+  await page.getByLabel('Password').fill('password');
+  await connect.click();
+  await expect(page.getByText(/^Connected to .*\/api\/v1$/)).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-login-mode', 'same-origin');
+});
