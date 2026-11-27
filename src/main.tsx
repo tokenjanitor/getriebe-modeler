@@ -8,12 +8,12 @@ import 'bpmn-js/dist/assets/bpmn-font/css/bpmn.css';
 import '@bpmn-io/properties-panel/assets/properties-panel.css';
 import { createProfileModule, defaultFeatures } from './profile';
 import { DomainPanel } from './domain';
-import { getriebeExtension } from './extension';
+import { expressionLanguage, getriebeExtension } from './extension';
 import { Connection } from './connection';
 import { ServerClient, readProfile, type CapabilityReport } from './server';
 import './style.css';
 
-type Semantic = { $type: string; id?: string; eventDefinitions?: unknown[]; flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; loopCharacteristics?: unknown; conditionExpression?: unknown };
+type Semantic = { $type: string; id?: string; eventDefinitions?: unknown[]; flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; loopCharacteristics?: Semantic; conditionExpression?: unknown };
 type DiagramElement = { id: string; businessObject: Semantic };
 type Finding = { id: string; message: string; selectable: boolean };
 
@@ -32,10 +32,19 @@ function App() {
   const [error, setError] = useState('');
   const [name, setName] = useState('Untitled');
   const [busy, setBusy] = useState(false);
-  const [serverBusy, setServerBusy] = useState(false);
+  const operationActive = useRef(false);
   const [profileLabel, setProfileLabel] = useState('Bundled default profile');
   const [history, setHistory] = useState({ undo: false, redo: false });
   const [findings, setFindings] = useState<Finding[]>([]);
+  function beginOperation(): (() => void) | undefined {
+    if (!ready.current || operationActive.current) return;
+    operationActive.current = true;
+    setBusy(true);
+    return () => {
+      operationActive.current = false;
+      setBusy(false);
+    };
+  }
   function setDirty(value: boolean) { dirty.current = value; setChanged(value); }
   function applyProfile(report: CapabilityReport | undefined, label: string) {
     profile.current.features = new Set(report ? report.features.filter(feature => feature.status === 'supported').map(feature => feature.id) : defaultFeatures);
@@ -61,7 +70,7 @@ function App() {
     const root = (instance.get('canvas') as { getRootElement(): { businessObject: { $parent?: object } } }).getRootElement();
     const modeling = instance.get('modeling') as { updateModdleProperties(element: unknown, target: object, values: object): void };
     modeling.updateModdleProperties(root, root.businessObject, { isExecutable: true });
-    if (root.businessObject.$parent) modeling.updateModdleProperties(root, root.businessObject.$parent, { expressionLanguage: 'https://tokenjanitor.github.io/getriebe/languages/expression/v1' });
+    if (root.businessObject.$parent) modeling.updateModdleProperties(root, root.businessObject.$parent, { expressionLanguage });
     (instance.get('commandStack') as { clear(): void }).clear();
   }
   useEffect(() => {
@@ -78,10 +87,16 @@ function App() {
       setFindings(nodes.flatMap(element => {
         const type = element.$type;
         const eventWithDefinition = ['bpmn:StartEvent', 'bpmn:EndEvent'].includes(type) && (element.eventDefinitions?.length ?? 0) > 0;
-        const missing = [capability[type], element.loopCharacteristics ? 'activity-loop' : undefined, element.conditionExpression ? 'expressions' : undefined, element.resources?.some(resource => resource.$type === 'bpmn:HumanPerformer') ? 'personal-assignment' : undefined].filter((feature): feature is string => !!feature && !profile.current.features.has(feature));
-        if (allowed.has(type) && !eventWithDefinition && missing.length === 0) return [];
+        const loopType = element.loopCharacteristics?.$type;
+        const unsupportedLoop = loopType && loopType !== 'bpmn:StandardLoopCharacteristics';
+        const missing = [capability[type], loopType === 'bpmn:StandardLoopCharacteristics' ? 'activity-loop' : undefined, element.conditionExpression ? 'expressions' : undefined, element.resources?.some(resource => resource.$type === 'bpmn:HumanPerformer') ? 'personal-assignment' : undefined].filter((feature): feature is string => !!feature && !profile.current.features.has(feature));
+        if (allowed.has(type) && !eventWithDefinition && !unsupportedLoop && missing.length === 0) return [];
         const elementId = element.id ?? '(no ID)';
-        const message = !allowed.has(type) || eventWithDefinition ? `${type.replace('bpmn:', '')} is outside the supported profile.` : `Required capability unavailable: ${missing.join(', ')}.`;
+        let message = `Required capability unavailable: ${missing.join(', ')}.`;
+        if (!allowed.has(type) || eventWithDefinition) message = `${type.replace('bpmn:', '')} is outside the supported profile.`;
+        else if (unsupportedLoop) message = loopType === 'bpmn:MultiInstanceLoopCharacteristics'
+          ? 'Multi-instance tasks are outside the supported profile.'
+          : 'This loop type is outside the supported profile.';
         return [{ id: elementId, message, selectable: !!element.id && !!registry.get(element.id) }];
       }));
     };
@@ -95,15 +110,20 @@ function App() {
   }, []);
   function mayReplace() { return !dirty.current || window.confirm('Discard unsaved changes?'); }
   async function newDiagram() {
-    if (!modeler.current || !mayReplace()) return;
-    setBusy(true); setError(''); ready.current = false;
+    if (!modeler.current || operationActive.current || !mayReplace()) return;
+    const finish = beginOperation();
+    if (!finish) return;
+    setError('');
+    ready.current = false;
     try { await modeler.current.createDiagram(); prepareNew(modeler.current); setName('Untitled'); setDirty(false); }
     catch (reason) { setError(`Could not create diagram: ${String(reason)}`); }
-    finally { ready.current = true; setBusy(false); }
+    finally { ready.current = true; finish(); }
   }
   async function openFile(selected: File | undefined) {
-    if (!selected || !modeler.current || !mayReplace()) return;
-    setBusy(true); setError('');
+    if (!selected || !modeler.current || operationActive.current || !mayReplace()) return;
+    const finish = beginOperation();
+    if (!finish) return;
+    setError('');
     try {
       const xml = await selected.text();
       const previous = await modeler.current.saveXML({ format: true });
@@ -112,11 +132,13 @@ function App() {
       catch (reason) { if (previous.xml) await modeler.current.importXML(previous.xml); throw reason; }
       setName(selected.name.replace(/\.bpmn$/i, '')); setDirty(false);
     } catch (reason) { setError(`Could not open file: ${String(reason)}`); }
-    finally { ready.current = true; setBusy(false); if (file.current) file.current.value = ''; }
+    finally { ready.current = true; finish(); }
   }
   async function exportFile() {
     if (!modeler.current) return;
-    setBusy(true); setError('');
+    const finish = beginOperation();
+    if (!finish) return;
+    setError('');
     try {
       const exportRevision = revision.current;
       const result = await modeler.current.saveXML({ format: true });
@@ -125,8 +147,8 @@ function App() {
       const link = document.createElement('a'); link.href = url; link.download = `${name || 'diagram'}.bpmn`; link.click();
       URL.revokeObjectURL(url); if (revision.current === exportRevision) setDirty(false);
     } catch (reason) { setError(`Could not export file: ${String(reason)}`); }
-    finally { setBusy(false); }
+    finally { finish(); }
   }
-  return <main className="workspace"><header className="bar"><div><strong>Getriebe</strong><span className="product">Modeler</span></div><span className="document">{name}{changed ? ' • Unsaved changes' : ''}</span><Button disabled={busy || serverBusy} onClick={() => void newDiagram()}>New</Button><Button disabled={busy || serverBusy} onClick={() => file.current?.click()}>Open</Button><input ref={file} type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden onChange={event => { const selected = event.target.files?.[0]; event.target.value = ''; void openFile(selected); }}/><Button disabled={busy || serverBusy} onClick={() => void exportFile()}>Export BPMN</Button><Button disabled={busy || serverBusy || !history.undo} onClick={() => (modeler.current?.get('commandStack') as { undo(): void } | undefined)?.undo()}>Undo</Button><Button disabled={busy || serverBusy || !history.redo} onClick={() => (modeler.current?.get('commandStack') as { redo(): void } | undefined)?.redo()}>Redo</Button></header>{editor && <Connection modeler={editor} applyProfile={applyProfile} getXml={getXml} replaceXml={replaceXml} setBusy={setServerBusy}/>}<div className="editor" inert={busy || serverBusy}><div className="canvas" ref={canvas} aria-label="BPMN diagram"/><aside className="properties" aria-label="Properties">{editor && <DomainPanel modeler={editor} features={profile.current.features}/>}<div ref={panel}/></aside></div><section className="findings" aria-label="Profile findings"><strong>{profileLabel}</strong><span>Local checks are incomplete. Validate with a server before deployment.</span>{findings.map(finding => finding.selectable ? <button key={finding.id} onClick={() => { const registry = modeler.current?.get('elementRegistry') as { get(id: string): DiagramElement | undefined } | undefined; const target = registry?.get(finding.id); if (target) { const selection = modeler.current?.get('selection') as { select(element: DiagramElement): void }; selection.select(target); } }}>{finding.message} ({finding.id})</button> : <span key={finding.id}>{finding.message} ({finding.id}; no diagram element)</span>)}</section>{error && <p role="alert">{error}</p>}</main>;
+  return <main className="workspace"><header className="bar"><div><strong>Getriebe</strong><span className="product">Modeler</span></div><span className="document">{name}{changed ? ' • Unsaved changes' : ''}</span><Button disabled={busy || !editor} onClick={() => void newDiagram()}>New</Button><Button disabled={busy || !editor} onClick={() => file.current?.click()}>Open</Button><input ref={file} type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden onChange={event => { const selected = event.target.files?.[0]; event.target.value = ''; void openFile(selected); }}/><Button disabled={busy || !editor} onClick={() => void exportFile()}>Export BPMN</Button><Button disabled={busy || !editor || !history.undo} onClick={() => (modeler.current?.get('commandStack') as { undo(): void } | undefined)?.undo()}>Undo</Button><Button disabled={busy || !editor || !history.redo} onClick={() => (modeler.current?.get('commandStack') as { redo(): void } | undefined)?.redo()}>Redo</Button></header>{editor && <Connection modeler={editor} applyProfile={applyProfile} getXml={getXml} replaceXml={replaceXml} busy={busy} beginOperation={beginOperation}/>}<div className="editor" inert={busy || !editor}><div className="canvas" ref={canvas} aria-label="BPMN diagram"/><aside className="properties" aria-label="Properties">{editor && <DomainPanel modeler={editor} features={profile.current.features}/>}<div ref={panel}/></aside></div><section className="findings" aria-label="Profile findings"><strong>{profileLabel}</strong><span>Local checks are incomplete. Validate with a server before deployment.</span>{findings.map(finding => finding.selectable ? <button key={finding.id} disabled={busy} onClick={() => { const registry = modeler.current?.get('elementRegistry') as { get(id: string): DiagramElement | undefined } | undefined; const target = registry?.get(finding.id); if (target) { const selection = modeler.current?.get('selection') as { select(element: DiagramElement): void }; selection.select(target); } }}>{finding.message} ({finding.id})</button> : <span key={finding.id}>{finding.message} ({finding.id}; no diagram element)</span>)}</section>{error && <p role="alert">{error}</p>}</main>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

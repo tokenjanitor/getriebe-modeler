@@ -5,7 +5,7 @@ export type Behavior = { property: string; result: string; message: string; assu
 export type Validation = { deployable: boolean; structure: string; checkerVersion: string; diagnostics: Diagnostic[]; behavioralChecks: Behavior[] };
 export type Model = { id: string; bpmnIdentity: { processId: string }; defaultVersionId?: string };
 export type Version = { id: string; versionNumber: number; status?: string };
-export type Deployment = { versionId: string; versionNumber: number; validation: Validation };
+export type Deployment = { modelId: string; versionId: string; versionNumber: number; validation: Validation };
 
 type RecordValue = Record<string, unknown>;
 const isRecord = (value: unknown): value is RecordValue => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -31,11 +31,15 @@ export class ServerClient {
   readonly base: string;
   constructor(path: string) {
     if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('?') || path.includes('#') || path.split('/').some(part => part === '.' || part === '..')) throw new Error('API path must be an absolute same-origin path.');
-    this.base = path.replace(/\/$/, '');
+    const resolved = new URL(path, location.origin);
+    if (resolved.origin !== location.origin || resolved.username || resolved.password || resolved.search || resolved.hash) {
+      throw new Error('API path must be an absolute same-origin path.');
+    }
+    this.base = resolved.href.replace(/\/$/, '');
   }
-  get identity(): string { return `${location.origin}${this.base}`; }
+  get identity(): string { return this.base; }
   private async request(path: string, init: RequestInit = {}, responseType: 'json' | 'text' = 'json'): Promise<unknown> {
-    const response = await fetch(`${this.base}${path}`, { ...init, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+    const response = await fetch(`${this.base}${path}`, { ...init, credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', redirect: 'error' });
     if (!response.ok) {
       let data: unknown; try { data = await response.json(); } catch { data = undefined; }
       const problem = isRecord(data) ? data : {}; let validation: Validation | undefined;
@@ -54,7 +58,7 @@ export class ServerClient {
   async checkSession(): Promise<void> { await this.request('/profile'); }
   async capabilities(): Promise<CapabilityReport> { return parseCapabilities(await this.request('/capabilities')); }
   async validate(xml: string): Promise<Validation> { return parseValidation(await this.post('/model-validations', xml, 'application/xml')); }
-  async deploy(xml: string): Promise<Deployment> { const raw = object(await this.post('/deployments', xml, 'application/xml'), 'deployment'); if (typeof raw.versionNumber !== 'number') throw new Error('Invalid deployment version in server response'); return { versionId: text(raw.versionId, 'version ID'), versionNumber: raw.versionNumber, validation: parseValidation(raw.validation) }; }
+  async deploy(xml: string): Promise<Deployment> { const raw = object(await this.post('/deployments', xml, 'application/xml'), 'deployment'); if (typeof raw.versionNumber !== 'number') throw new Error('Invalid deployment version in server response'); return { modelId: text(raw.modelId, 'model ID'), versionId: text(raw.versionId, 'version ID'), versionNumber: raw.versionNumber, validation: parseValidation(raw.validation) }; }
   private async pages(path: string): Promise<unknown[]> {
     const result: unknown[] = []; let cursor: string | undefined; const seen = new Set<string>();
     do { const params = new URLSearchParams({ limit: '100' }); if (cursor) params.set('cursor', cursor); const page = object(await this.request(`${path}?${params}`), 'page'); result.push(...array(page.items, 'page items')); cursor = page.nextCursor === undefined ? undefined : text(page.nextCursor, 'cursor'); if (cursor && seen.has(cursor)) throw new Error('Server returned a repeated cursor'); if (cursor) seen.add(cursor); } while (cursor);

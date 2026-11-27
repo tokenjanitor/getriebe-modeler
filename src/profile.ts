@@ -44,8 +44,8 @@ class ReplaceFilter {
   static $inject = ['popupMenu'];
   constructor(menu: Popup) { menu.registerProvider('bpmn-replace', 500, this); }
   getPopupMenuEntries() {
-    const supported = new Set(['replace-with-user-task', 'replace-with-service-task', 'replace-with-exclusive-gateway', 'replace-with-parallel-gateway', 'replace-with-none-start', 'replace-with-none-end', 'replace-with-default-flow', 'replace-with-conditional-flow', 'replace-with-sequence-flow']);
-    return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => { if (!supported.has(key)) return false; if (key.includes('user-task')) return profile.features.has('user-task'); if (key.includes('service-task')) return profile.features.has('service-task'); if (key.includes('exclusive-gateway')) return profile.features.has('xor'); if (key.includes('parallel-gateway')) return profile.features.has('and'); if (key.includes('start') || key.includes('end') || key.includes('sequence-flow')) return profile.features.has('sequence'); if (key.includes('conditional-flow')) return profile.features.has('expressions'); return profile.features.has('xor'); }));
+    const supported = new Set(['replace-with-user-task', 'replace-with-service-task', 'replace-with-exclusive-gateway', 'replace-with-parallel-gateway', 'replace-with-none-start', 'replace-with-none-end']);
+    return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => { if (!supported.has(key)) return false; if (key.includes('user-task')) return profile.features.has('user-task'); if (key.includes('service-task')) return profile.features.has('service-task'); if (key.includes('exclusive-gateway')) return profile.features.has('xor'); if (key.includes('parallel-gateway')) return profile.features.has('and'); return profile.features.has('sequence'); }));
   }
   getPopupMenuHeaderEntries() { return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => key === 'toggle-loop' && profile.features.has('activity-loop'))); }
 }
