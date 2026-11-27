@@ -1,0 +1,14 @@
+:root { font-family: system-ui, sans-serif; color: #21323a; background: #edf2f3; font-synthesis: none; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+.workspace { height: 100dvh; display: grid; grid-template-rows: auto 1fr; }
+.bar { display: flex; align-items: center; gap: 1rem; min-height: 3.75rem; padding: .7rem 1rem; background: #173b4b; color: #fff; }
+.product { margin-left: .7rem; color: #c5d8db; }
+.status { margin-left: auto; font-size: .875rem; }
+button { font: inherit; cursor: pointer; }
+.bar button { padding: .5rem .8rem; border: 1px solid #a1bbc0; border-radius: .25rem; color: inherit; background: transparent; }
+:focus-visible { outline: 3px solid #f3a54a; outline-offset: 2px; }
+.editor { min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) 20rem; }
+.canvas { min-height: 0; position: relative; background: white; }
+.properties { min-height: 0; overflow: auto; border-left: 1px solid #c9d5d7; background: #fff; }
+@media (max-width: 800px) { .editor { grid-template-columns: minmax(0,1fr) 16rem; } }
