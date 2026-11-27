@@ -12,3 +12,7 @@ button { font: inherit; cursor: pointer; }
 .canvas { min-height: 0; position: relative; background: white; }
 .properties { min-height: 0; overflow: auto; border-left: 1px solid #c9d5d7; background: #fff; }
 @media (max-width: 800px) { .editor { grid-template-columns: minmax(0,1fr) 16rem; } }
+.findings { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; padding: .5rem 1rem; background: #e2ebed; font-size: .875rem; }
+.findings button { border: 0; color: #174d65; background: none; text-decoration: underline; }
+.document { margin-left: auto; font-size: .875rem; }
+.status { margin-left: 0; }
