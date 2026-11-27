@@ -41,3 +41,52 @@ keyboard accessibility. In the previously examined keyboard flow, tabbing into
 the diagram followed by arrow keys, Enter or Space did not select a task; the
 cause and other keyboard configurations were not established. The MVP accepts
 that observed limitation.
+
+## Server connection
+
+The modeler and API must be served from the same origin. Enter the API path
+(default `/api/v1`) and sign in. The browser owns the HttpOnly session cookie;
+the password is held only for the sign-in attempt. Each write obtains a fresh
+CSRF token. Disconnect signs out that browser session, which can also affect
+other same-origin applications using it. The current session is checked
+periodically; an operation can detect a failure earlier.
+
+A successful connection uses the server's capability report and stores its
+last known report, capture time, and endpoint in browser local storage. No
+credentials are stored there. The cache is keyed by browser origin and API
+path; it cannot distinguish a replacement server behind the same endpoint.
+The interface labels a cached report as last known and provides **Forget cached
+profile** for that case. With no cached report, the bundled profile is used.
+Unknown capabilities are not enabled by default.
+
+Validate sends the current XML to the server. Structural findings and behavior
+checks, including unknown results, assumptions, and limits, are displayed.
+A finding links to a diagram shape only when one exists. A model edit clears
+an earlier report. Validate and deploy validates the exact XML again and then
+submits it once; an uncertain response warns the user to inspect versions
+before retrying. Loading a server version asks before discarding local edits
+and marks the loaded version as needing local export. The server remains the
+authority for access, capabilities, validation, and deployment.
+
+For development only, `GETRIEBE_DEV_PROXY=http://127.0.0.1:3000 npm run dev`
+proxies `/api/v1` through Vite so browser and API use the same origin. The
+production deployment must supply its own same-origin routing. Do not expose a
+demo server or its accounts to a network. To run the real-server tests, start
+an isolated demo Getriebe server with its own disposable database, then run
+`GETRIEBE_INTEGRATION=1 GETRIEBE_DEV_PROXY=http://127.0.0.1:3000 npm test`.
+These tests sign in with demo accounts and create model versions in that test
+database; never target a server containing valuable data. `npm test` alone
+skips those tests and runs the local and simulated-response checks.
+
+The real-server browser checks cover login, rejected credentials, missing CSRF,
+permission denial, invalid and valid models, diagnostic targets, deployment,
+version loading, BPMN roundtrip, and simulated loss after a real login. Other
+checks simulate reduced capabilities, expiry, conflict and a lost deployment
+response. They do not prove behavior across all network failures, server
+configurations, browsers or deployment proxies.
+
+Capability changes refresh the palette via diagram-js's internal `_update`
+method because the pinned version has no public refresh method. This is a
+version-sensitive dependency, exercised by the capability-change browser test;
+review it when updating diagram-js. The properties panel's multi-command
+handler groups related BPMN edits into one undo operation.
