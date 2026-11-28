@@ -49,6 +49,61 @@ test('creates a typed field and preserves it in exported BPMN', async ({ page })
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
+test('authors a parallel review and reopens the standard BPMN bindings', async ({ page }, info) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');
+  await expect(page.locator('.document')).toContainText('order-approval');
+  const addField = page.locator('.domain form').filter({ has: page.getByRole('button', { name: 'Add field' }) });
+  for (const [name, kind] of [['reviewKinds', 'string-list'], ['reviewVotes', 'boolean-list']] as const) {
+    await addField.getByLabel('Field ID').fill(name);
+    await addField.getByRole('combobox', { name: 'Type' }).selectOption(kind);
+    await addField.getByRole('button', { name: 'Add field' }).click();
+  }
+  const shape = page.locator('.djs-shape[data-element-id="reviewOrder"]');
+  // Replace the original task with its name and diagram position to author from a clean User Task.
+  const firstDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export BPMN' }).click();
+  const withFields = await readFile((await (await firstDownload).path())!, 'utf8');
+  const previousTask = /<bpmn:userTask id="reviewOrder"[\s\S]*?<\/bpmn:userTask>/.exec(withFields)?.[0];
+  expect(previousTask).toBeTruthy();
+  const fixture = withFields.replace(previousTask!, '<bpmn:userTask id="reviewOrder" name="Review order" />')
+    .replace(/>approved<\/bpmn:conditionExpression>/, '>all(reviewVotes)</bpmn:conditionExpression>');
+  await page.locator('input[type=file]').setInputFiles({ name: 'parallel-review-draft.bpmn', mimeType: 'application/xml', buffer: Buffer.from(fixture) });
+  await expect(page.locator('.document')).toHaveText('parallel-review-draft');
+  await shape.click();
+  const section = page.locator('details').filter({ has: page.getByText('Parallel review', { exact: true }) });
+  await section.getByRole('combobox', { name: 'Input collection' }).selectOption('reviewKinds');
+  await section.getByRole('combobox', { name: 'Output collection' }).selectOption('reviewVotes');
+  await section.getByLabel('Item 1').fill('budget');
+  await section.getByRole('combobox', { name: 'Role 1' }).selectOption('reviewer');
+  await section.getByRole('button', { name: 'Add mapping' }).click();
+  await section.getByLabel('Item 2').fill('einkauf');
+  await section.getByRole('combobox', { name: 'Role 2' }).selectOption('requester');
+  await section.getByRole('button', { name: 'Save parallel review' }).click();
+  await expect(shape.locator('[data-marker="parallel"]')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Add deadline' })).toHaveCount(0);
+
+  const pendingExport = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export BPMN' }).click();
+  const path = await (await pendingExport).path();
+  const xml = await readFile(path!, 'utf8');
+  expect(xml).toContain('lookup(reviewKind, "budget", "reviewer", "einkauf", "requester")');
+  expect(xml).toContain('all(reviewVotes)');
+  for (const tag of ['multiInstanceLoopCharacteristics', 'loopDataInputRef', 'loopDataOutputRef', 'inputDataItem', 'outputDataItem', 'resourceParameterBinding']) expect(xml).toContain(`<bpmn:${tag}`);
+  await writeFile(info.outputPath('parallel-review-export.bpmn'), xml);
+  if (process.env.MODELER_PARALLEL_EXPORT) await writeFile(process.env.MODELER_PARALLEL_EXPORT, xml);
+  const prefixed = xml.replace('<bpmn:definitions ', '<bpmn:definitions xmlns:target="urn:getriebe:examples" ')
+    .replace(/(<bpmn:loopDataInputRef>)([^<]+)/, '$1target:$2')
+    .replace(/parameterRef="([^"]+)"/, 'parameterRef="target:$1"');
+  await page.locator('input[type=file]').setInputFiles({ name: 'parallel-review-reopened.bpmn', mimeType: 'application/xml', buffer: Buffer.from(prefixed) });
+  await expect(page.locator('.document')).toContainText('parallel-review-reopened');
+  await shape.click();
+  await expect(section.getByRole('combobox', { name: 'Input collection' })).toHaveValue('reviewKinds');
+  await expect(section.getByRole('combobox', { name: 'Output collection' })).toHaveValue('reviewVotes');
+  await expect(section.getByRole('combobox', { name: 'Role 2' })).toHaveValue('requester');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 test('edits role, personal assignment and task mappings in an order model', async ({ page }) => {
   await page.goto('/');
   await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');

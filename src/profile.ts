@@ -7,7 +7,7 @@ type Palette = { registerProvider(priority: number, provider: object): void };
 type ContextPad = { registerProvider(priority: number, provider: object): void };
 type Popup = { registerProvider(name: string, priority: number, provider: object): void };
 
-export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer'];
+export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', 'parallel-multi-instance'];
 export type Profile = { features: Set<string> };
 
 export function createProfileModule(profile: Profile): ModuleDeclaration {

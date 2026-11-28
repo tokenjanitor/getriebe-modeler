@@ -11,10 +11,12 @@ import { DomainPanel } from './domain';
 import { expressionLanguage, getriebeExtension } from './extension';
 import { Connection } from './connection';
 import { deadlineFeatures, inspectDeadline, type TimerElement } from './deadline';
+import { prepareBpmnImport } from './bpmn-import';
+import { parallelLoopType, parallelReviewFeatures } from './parallel-review';
 import { ServerClient, readProfile, type CapabilityReport } from './server';
 import './style.css';
 
-type Semantic = TimerElement & { flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; conditionExpression?: unknown; expressionLanguage?: string; sourceRef?: Semantic; targetRef?: Semantic };
+type Semantic = TimerElement & { flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; conditionExpression?: unknown; expressionLanguage?: string; sourceRef?: Semantic; targetRef?: Semantic; loopCharacteristics?: TimerElement & { isSequential?: boolean; behavior?: string; loopCardinality?: unknown; completionCondition?: unknown; loopDataInputRef?: unknown; loopDataOutputRef?: unknown; inputDataItem?: unknown; outputDataItem?: unknown } };
 type DiagramElement = { id: string; businessObject: Semantic };
 type Finding = { id: string; message: string; selectable: boolean };
 
@@ -63,7 +65,7 @@ function App() {
   async function replaceXml(xml: string, label: string): Promise<boolean> {
     if (!modeler.current || !mayReplace()) return false;
     const previous = await getXml(); ready.current = false;
-    try { await modeler.current.importXML(xml); setName(label); setDirty(true); return true; }
+    try { await modeler.current.importXML(prepareBpmnImport(xml)); setName(label); setDirty(true); return true; }
     catch (error) { await modeler.current.importXML(previous); throw error; }
     finally { ready.current = true; }
   }
@@ -95,14 +97,18 @@ function App() {
         }
         const eventWithDefinition = ['bpmn:StartEvent', 'bpmn:EndEvent'].includes(type) && (element.eventDefinitions?.length ?? 0) > 0;
         const loopType = element.loopCharacteristics?.$type;
-        const unsupportedLoop = loopType && loopType !== 'bpmn:StandardLoopCharacteristics';
-        const missing = [capability[type], loopType === 'bpmn:StandardLoopCharacteristics' ? 'activity-loop' : undefined, element.conditionExpression ? 'expressions' : undefined, element.resources?.some(resource => resource.$type === 'bpmn:HumanPerformer') ? 'personal-assignment' : undefined].filter((feature): feature is string => !!feature && !profile.current.features.has(feature));
+        const multi = loopType === parallelLoopType ? element.loopCharacteristics : undefined;
+        const unsupportedLoop = loopType && loopType !== 'bpmn:StandardLoopCharacteristics'
+          && (!multi || type !== 'bpmn:UserTask' || multi.isSequential || (multi.behavior ?? 'All') !== 'All'
+            || multi.loopCardinality !== undefined || multi.completionCondition !== undefined
+            || !multi.loopDataInputRef || !multi.loopDataOutputRef || !multi.inputDataItem || !multi.outputDataItem);
+        const missing = [...new Set([capability[type], loopType === 'bpmn:StandardLoopCharacteristics' ? 'activity-loop' : undefined, ...(multi ? parallelReviewFeatures : []), element.conditionExpression ? 'expressions' : undefined, element.resources?.some(resource => resource.$type === 'bpmn:HumanPerformer') ? 'personal-assignment' : undefined])].filter((feature): feature is string => !!feature && !profile.current.features.has(feature));
         if (allowed.has(type) && !eventWithDefinition && !unsupportedLoop && missing.length === 0) return [];
         const elementId = element.id ?? '(no ID)';
         let message = `Required capability unavailable: ${missing.join(', ')}.`;
         if (!allowed.has(type) || eventWithDefinition) message = `${type.replace('bpmn:', '')} is outside the supported profile.`;
         else if (unsupportedLoop) message = loopType === 'bpmn:MultiInstanceLoopCharacteristics'
-          ? 'Multi-instance tasks are outside the supported profile.'
+          ? 'Use a parallel Multi-Instance User Task with full completion and a fixed input collection.'
           : 'This loop type is outside the supported profile.';
         return [{ id: elementId, message, selectable: !!element.id && !!registry.get(element.id) }];
       }));
@@ -135,7 +141,7 @@ function App() {
       const xml = await selected.text();
       const previous = await modeler.current.saveXML({ format: true });
       ready.current = false;
-      try { await modeler.current.importXML(xml); }
+      try { await modeler.current.importXML(prepareBpmnImport(xml)); }
       catch (reason) { if (previous.xml) await modeler.current.importXML(previous.xml); throw reason; }
       setName(selected.name.replace(/\.bpmn$/i, '')); setDirty(false);
     } catch (reason) { setError(`Could not open file: ${String(reason)}`); }

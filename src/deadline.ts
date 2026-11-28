@@ -58,6 +58,7 @@ export function inspectDeadline(
   if (definition === undefined || element.cancelActivity === false) return 'Use an interrupting Boundary Timer.';
   const host = element.attachedToRef;
   if (host?.$type !== 'bpmn:UserTask') return 'Attach the timer to a User Task.';
+  if (host.loopCharacteristics?.$type === 'bpmn:MultiInstanceLoopCharacteristics') return 'A Boundary Timer cannot attach to a parallel Multi-Instance User Task.';
   if (host.loopCharacteristics !== undefined) return 'A timed User Task cannot have Standard Loop Characteristics.';
   if (nodes.some(node => node !== element && node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === host))
     return 'A User Task supports only one deadline.';

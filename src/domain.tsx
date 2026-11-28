@@ -2,12 +2,16 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type BpmnModeler from 'bpmn-js/lib/Modeler';
 import { canModelDeadline, durationText, initialDuration, invalidDuration, timerDefinition, type TimerElement, validDuration } from './deadline';
 import { expressionLanguage } from './extension';
+import { ParallelReviewForm, parallelLoopType, parallelReviewFeatures, readLookup, type ParallelReview } from './parallel-review';
 
 type Obj = TimerElement & {
   $type: string; get?(key: string): unknown; $parent?: Obj; $attrs?: Record<string, string>; 'getriebe:handler'?: string;
   id?: string; name?: string; body?: string; structureRef?: string;
   rootElements?: Obj[]; properties?: Obj[]; flowElements?: Obj[]; itemSubjectRef?: Obj;
   resources?: Obj[]; resourceRef?: Obj; resourceAssignmentExpression?: Obj; expression?: Obj;
+  resourceParameters?: Obj[]; resourceParameterBindings?: Obj[]; parameterRef?: Obj;
+  isCollection?: boolean; loopCharacteristics?: Obj;
+  loopDataInputRef?: Obj; loopDataOutputRef?: Obj; inputDataItem?: Obj; outputDataItem?: Obj;
   ioSpecification?: Obj; dataInputs?: Obj[]; dataOutputs?: Obj[]; inputSets?: Obj[]; outputSets?: Obj[];
   dataInputRefs?: Obj[]; dataOutputRefs?: Obj[]; dataInputAssociations?: Obj[]; dataOutputAssociations?: Obj[];
   sourceRef?: Obj[]; targetRef?: Obj; transformation?: Obj; assignment?: Obj[];
@@ -33,8 +37,9 @@ function parent(child: Obj, container: Obj): Obj { child.$parent = container; re
 
 const xsdNamespace = 'http://www.w3.org/2001/XMLSchema';
 const scalarTypes = new Set(['string', 'boolean', 'long', 'decimal']);
+const fieldTypes = [...scalarTypes, 'string-list', 'boolean-list'];
 
-function scalarType(item: Obj | undefined): string | undefined {
+function itemKind(item: Obj | undefined): string | undefined {
   const reference = item?.structureRef;
   if (!reference) return;
   const [first, second, extra] = reference.split(':');
@@ -44,7 +49,8 @@ function scalarType(item: Obj | undefined): string | undefined {
   const attribute = second === undefined ? 'xmlns' : `xmlns:${first}`;
   for (let scope: Obj | undefined = item; scope; scope = scope.$parent) {
     const uri = scope.$attrs?.[attribute];
-    if (uri !== undefined) return uri === xsdNamespace ? name : undefined;
+    if (uri !== undefined)
+      return uri === xsdNamespace ? (item?.isCollection ? `${name}-list` : name) : undefined;
   }
 }
 
@@ -98,23 +104,36 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   const claim = (object: Obj, claiming = true): Command => ({ cmd: 'id.updateClaim', context: { id: object.id, element: object, claiming } });
   const execute = (commands: Command[]) => (modeler.get('commandStack') as CommandStack).execute('properties-panel.multi-command-executor', commands);
   const fields = [...(process.properties ?? []), ...(process.flowElements ?? []).filter(item => item.$type === 'bpmn:DataObject')];
-  const roles = (definitions.rootElements ?? []).filter(item => item.$type === 'bpmn:Resource');
+  const roles = (definitions.rootElements ?? []).filter(item => item.$type === 'bpmn:Resource' && !item.resourceParameters?.length);
+  const parallelLoop = userTask?.businessObject.loopCharacteristics;
+  const isParallelReview = parallelLoop?.$type === parallelLoopType;
+  const canEditParallel = parallelReviewFeatures.every(feature => features.has(feature))
+    && !attached && (parallelLoop === undefined || isParallelReview);
   const diagramIds = registry.getAll().map(element => element.id);
   const existing = new Set((definitions.rootElements ?? []).map(item => item.id).concat(fields.map(item => item.id), diagramIds));
+  function createItemType(kind: string) {
+    const isCollection = kind.endsWith('-list');
+    return parent(factory.create('bpmn:ItemDefinition', {
+      id: id('Item'),
+      structureRef: `xsd:${kind.replace(/-list$/, '')}`,
+      ...(isCollection ? { isCollection } : {}),
+    }), definitions);
+  }
   function addField(event: FormEvent) {
     event.preventDefault(); setError('');
     if (!validId(fieldName) || existing.has(fieldName) || !!factory.ids.assigned(fieldName)) { setError('Choose a unique field ID starting with a letter or underscore.'); return; }
-    const type = parent(factory.create('bpmn:ItemDefinition', { id: id('Item'), structureRef: `xsd:${fieldType}` }), definitions);
+    const type = createItemType(fieldType);
     const field = parent(factory.create('bpmn:Property', { id: fieldName, itemSubjectRef: type }), process);
     execute([claim(type), claim(field), change(definitions, { rootElements: [...(definitions.rootElements ?? []), type], 'xmlns:xsd': xsdNamespace }), change(process, { properties: [...(process.properties ?? []), field] })]);
     setFieldName('');
   }
   function changeType(field: Obj, kind: string) {
-    const type = parent(factory.create('bpmn:ItemDefinition', { id: id('Item'), structureRef: `xsd:${kind}` }), definitions);
-    const changes = [claim(type), change(definitions, { rootElements: [...(definitions.rootElements ?? []), type], 'xmlns:xsd': xsdNamespace }), change(field, { itemSubjectRef: type })];
+    const type = createItemType(kind);
+    const itemProperties = { itemSubjectRef: type, isCollection: type.isCollection };
+    const changes = [claim(type), change(definitions, { rootElements: [...(definitions.rootElements ?? []), type], 'xmlns:xsd': xsdNamespace }), change(field, field.$type === 'bpmn:DataObject' ? itemProperties : { itemSubjectRef: type })];
     for (const activity of process.flowElements ?? []) {
-      for (const association of activity.dataInputAssociations ?? []) if (association.sourceRef?.[0] === field && association.targetRef) changes.push(change(association.targetRef, { itemSubjectRef: type }));
-      for (const association of activity.dataOutputAssociations ?? []) if (association.targetRef === field && association.sourceRef?.[0]) changes.push(change(association.sourceRef[0], { itemSubjectRef: type }));
+      for (const association of activity.dataInputAssociations ?? []) if (association.sourceRef?.[0] === field && association.targetRef) changes.push(change(association.targetRef, itemProperties));
+      for (const association of activity.dataOutputAssociations ?? []) if (association.targetRef === field && association.sourceRef?.[0]) changes.push(change(association.sourceRef[0], itemProperties));
     }
     execute(changes);
     setError('Field type changed. Review expressions and assignments that use this field.');
@@ -157,8 +176,8 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   function canMap(direction: 'input' | 'output', association: Obj, field: Obj): boolean {
     const port = direction === 'input' ? association.targetRef : association.sourceRef?.[0];
     if (!port?.itemSubjectRef || !field.itemSubjectRef) return false;
-    const kind = scalarType(port.itemSubjectRef);
-    if (!kind || kind !== scalarType(field.itemSubjectRef)) {
+    const kind = itemKind(port.itemSubjectRef);
+    if (!kind || kind !== itemKind(field.itemSubjectRef)) {
       return false;
     }
     return direction === 'input' || !task?.businessObject.dataOutputAssociations?.some(
@@ -220,7 +239,7 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     if (ports?.some(port => port.name === field.id)) { setError('A port with this name already exists.'); return; }
     const otherSetName = isInput ? 'outputSets' : 'inputSets';
     const otherSet = spec[otherSetName]?.[0] ?? parent(factory.create(isInput ? 'bpmn:OutputSet' : 'bpmn:InputSet'), spec);
-    const port = parent(factory.create(isInput ? 'bpmn:DataInput' : 'bpmn:DataOutput', { id: id(isInput ? 'Input' : 'Output'), name: field.id, itemSubjectRef: field.itemSubjectRef }), spec);
+    const port = parent(factory.create(isInput ? 'bpmn:DataInput' : 'bpmn:DataOutput', { id: id(isInput ? 'Input' : 'Output'), name: field.id, itemSubjectRef: field.itemSubjectRef, isCollection: field.itemSubjectRef.isCollection }), spec);
     const collection = isInput ? 'dataInputs' : 'dataOutputs';
     const setName = isInput ? 'inputSets' : 'outputSets';
     const refs = isInput ? 'dataInputRefs' : 'dataOutputRefs';
@@ -230,13 +249,102 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     const key = isInput ? 'dataInputAssociations' : 'dataOutputAssociations';
     execute([claim(port), change(set, { [refs]: [...(set[refs] ?? []), port] }), change(spec, { [collection]: [...(spec[collection] ?? []), port], [setName]: [set], [otherSetName]: [otherSet] }), change(bo, { ioSpecification: spec, [key]: [...(bo[key] ?? []), association] })]);
   }
+  function saveParallelReview(draft: ParallelReview) {
+    if (!userTask || !canEditParallel) return;
+    const bo = userTask.businessObject;
+    const input = fields.find(field => field.id === draft.input);
+    const output = fields.find(field => field.id === draft.output);
+    if (!input?.itemSubjectRef || !output?.itemSubjectRef) return;
+    const spec = bo.ioSpecification ?? parent(factory.create('bpmn:InputOutputSpecification'), bo);
+    const previousInput = parallelLoop?.loopDataInputRef;
+    const previousOutput = parallelLoop?.loopDataOutputRef;
+    const sharedInputs = (spec.dataInputs ?? []).filter(port => port !== previousInput);
+    if (sharedInputs.some(port => [draft.inputItem, draft.input].includes(port.name ?? '') || port.itemSubjectRef?.isCollection)
+      || spec.dataOutputs?.some(port => port !== previousOutput)
+      || (spec.inputSets?.length ?? 0) > 1 || (spec.outputSets?.length ?? 0) > 1) {
+      setError('A parallel review needs one collection output and may keep distinct scalar inputs.');
+      return;
+    }
+    const commands: Command[] = [];
+    const roots = [...(definitions.rootElements ?? [])];
+    const getItem = (kind: 'string' | 'boolean') => {
+      const existing = roots.find(element => element.$type === 'bpmn:ItemDefinition' && itemKind(element) === kind);
+      if (existing) return existing;
+      const item = createItemType(kind);
+      roots.push(item);
+      commands.push(claim(item));
+      return item;
+    };
+    const stringType = getItem('string');
+    const booleanType = getItem('boolean');
+    const owner = parent(factory.create('bpmn:PotentialOwner'), bo);
+    const priorResource = bo.resources?.find(role => role.$type === 'bpmn:PotentialOwner')?.resourceRef;
+    const priorParameter = priorResource?.resourceParameters?.[0];
+    const resource = priorParameter && priorResource
+      ? priorResource
+      : parent(factory.create('bpmn:Resource', { id: id('ReviewTeam'), name: 'Review team' }), definitions);
+    const parameter = priorParameter ?? parent(factory.create('bpmn:ResourceParameter', { id: id('ReviewRole'), name: 'Role', type: stringType, isRequired: true }), resource);
+    if (!priorParameter) {
+      resource.resourceParameters = [parameter];
+      roots.push(resource);
+      commands.push(claim(resource), claim(parameter));
+    }
+    const binding = parent(factory.create('bpmn:ResourceParameterBinding', { parameterRef: parameter }), owner);
+    const pairs = draft.mapping.flatMap(({ item, role }) => [item, role]).map(value => JSON.stringify(value));
+    binding.expression = parent(factory.create('bpmn:FormalExpression', {
+      language: expressionLanguage,
+      body: `lookup(${draft.inputItem}, ${pairs.join(', ')})`,
+    }), binding);
+    owner.resourceRef = resource;
+    owner.resourceParameterBindings = [binding];
+    const inputPort = parent(factory.create('bpmn:DataInput', { id: id('Input'), name: input.id, itemSubjectRef: input.itemSubjectRef, isCollection: true }), spec);
+    const outputPort = parent(factory.create('bpmn:DataOutput', { id: id('Output'), name: output.id, itemSubjectRef: output.itemSubjectRef, isCollection: true }), spec);
+    const inputSet = spec.inputSets?.[0] ?? parent(factory.create('bpmn:InputSet'), spec);
+    const outputSet = spec.outputSets?.[0] ?? parent(factory.create('bpmn:OutputSet'), spec);
+    const inputAssociation = parent(factory.create('bpmn:DataInputAssociation', { sourceRef: [input], targetRef: inputPort }), bo);
+    const outputAssociation = parent(factory.create('bpmn:DataOutputAssociation', { sourceRef: [outputPort], targetRef: output }), bo);
+    const loop = parent(factory.create(parallelLoopType, { loopDataInputRef: inputPort, loopDataOutputRef: outputPort }), bo);
+    const inputItem = parent(factory.create('bpmn:DataInput', { id: id('ItemInput'), name: draft.inputItem, itemSubjectRef: stringType }), loop);
+    const outputItem = parent(factory.create('bpmn:DataOutput', { id: id('ItemOutput'), name: draft.outputItem, itemSubjectRef: booleanType }), loop);
+    loop.inputDataItem = inputItem;
+    loop.outputDataItem = outputItem;
+    const boundInputs = [...sharedInputs, inputPort];
+    execute([
+      ...commands,
+      ...[inputPort, outputPort, inputItem, outputItem].map(object => claim(object)),
+      change(definitions, { rootElements: roots, 'xmlns:xsd': xsdNamespace }),
+      change(inputSet, { dataInputRefs: boundInputs }, userTask),
+      change(outputSet, { dataOutputRefs: [outputPort] }, userTask),
+      change(spec, { dataInputs: boundInputs, dataOutputs: [outputPort], inputSets: [inputSet], outputSets: [outputSet] }, userTask),
+      change(bo, {
+        ioSpecification: spec,
+        dataInputAssociations: [...(bo.dataInputAssociations ?? []).filter(association => association.targetRef !== previousInput), inputAssociation],
+        dataOutputAssociations: [outputAssociation],
+        resources: [owner],
+        loopCharacteristics: loop,
+      }, userTask),
+    ]);
+    setError('');
+  }
+  const inputName = parallelLoop?.inputDataItem?.name ?? 'reviewKind';
+  const lookup = userTask?.businessObject.resources?.find(role => role.$type === 'bpmn:PotentialOwner')
+    ?.resourceParameterBindings?.[0]?.expression?.body ?? '';
+  const parallel: ParallelReview = {
+    input: userTask?.businessObject.dataInputAssociations?.find(association => association.targetRef === parallelLoop?.loopDataInputRef)?.sourceRef?.[0]?.id ?? '',
+    output: userTask?.businessObject.dataOutputAssociations?.find(association => association.sourceRef?.[0] === parallelLoop?.loopDataOutputRef)?.targetRef?.id ?? '',
+    inputItem: inputName,
+    outputItem: parallelLoop?.outputDataItem?.name ?? 'reviewVote',
+    mapping: readLookup(lookup, inputName),
+  };
+  const fieldsOf = (kind: string) => fields.flatMap(field => field.id && itemKind(field.itemSubjectRef) === kind ? [field.id] : []);
   const assignment = task?.businessObject.resources ?? [];
   const selectedRole = assignment.find(item => item.$type === 'bpmn:PotentialOwner')?.resourceRef?.id ?? '';
   const selectedPerson = assignment.find(item => item.$type === 'bpmn:HumanPerformer')?.resourceAssignmentExpression?.expression?.body ?? '';
   return <section className="domain"><h2>Getriebe properties</h2>
-    <details open><summary>Process fields</summary><fieldset disabled={!features.has('typed-data')}><ul>{fields.map(field => <li key={field.id}><label>Field ID <input defaultValue={field.id} key={field.id} onBlur={event => { const value = event.target.value; if (value === field.id) return; if (!validId(value) || existing.has(value) || !!factory.ids.assigned(value)) { event.target.value = field.id ?? ''; setError('Choose a unique field ID starting with a letter or underscore.'); return; } renameField(field, value); }}/></label><label>Field type <select value={field.itemSubjectRef?.structureRef?.split(':').pop() ?? ''} onChange={event => changeType(field, event.target.value)}><option value="" disabled>Unknown type</option>{['string', 'boolean', 'long', 'decimal'].map(type => <option key={type}>{type}</option>)}</select></label></li>)}</ul><form onSubmit={addField}><label>Field ID <input value={fieldName} onChange={e => setFieldName(e.target.value)} /></label><label>Type <select value={fieldType} onChange={e => setFieldType(e.target.value)}>{['string', 'boolean', 'long', 'decimal'].map(type => <option key={type}>{type}</option>)}</select></label><button>Add field</button></form></fieldset></details>
+    <details open><summary>Process fields</summary><fieldset disabled={!features.has('typed-data')}><ul>{fields.map(field => <li key={field.id}><label>Field ID <input defaultValue={field.id} key={field.id} onBlur={event => { const value = event.target.value; if (value === field.id) return; if (!validId(value) || existing.has(value) || !!factory.ids.assigned(value)) { event.target.value = field.id ?? ''; setError('Choose a unique field ID starting with a letter or underscore.'); return; } renameField(field, value); }}/></label><label>Field type <select value={itemKind(field.itemSubjectRef) ?? ''} onChange={event => changeType(field, event.target.value)}><option value="" disabled>Unknown type</option>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label></li>)}</ul><form onSubmit={addField}><label>Field ID <input value={fieldName} onChange={e => setFieldName(e.target.value)} /></label><label>Type <select value={fieldType} onChange={e => setFieldType(e.target.value)}>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label><button>Add field</button></form></fieldset></details>
     <details><summary>Roles</summary><fieldset disabled={!features.has('user-task')}><ul>{roles.map(role => <li key={role.id}>{role.id}</li>)}</ul><form onSubmit={addRole}><label>Role key <input value={roleName} onChange={e => setRoleName(e.target.value)} /></label><button>Add role</button></form></fieldset></details>
-    {userTask && canEditDeadline && <details open>
+    {userTask && canEditParallel && <ParallelReviewForm key={JSON.stringify([userTask.id, parallel])} initial={parallel} inputs={fieldsOf('string-list')} outputs={fieldsOf('boolean-list')} roles={roles.flatMap(role => role.id ? [role.id] : [])} onSave={saveParallelReview} />}
+    {userTask && canEditDeadline && !isParallelReview && <details open>
       <summary>Deadline</summary>
       {attached?.id ? <button type="button" onClick={() => {
         const shape = registry.get(attached.id!);
@@ -281,8 +389,8 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
       </label>}
       <p>The default path has no condition. Every other path needs a Getriebe boolean expression.</p>
     </details>}
-    {task && <details open><summary>Selected task</summary>{task.businessObject.$type === 'bpmn:ServiceTask' && <label>Handler key <input disabled={!features.has('service-task')} key={task.id} defaultValue={String(task.businessObject.get?.('getriebe:handler') ?? task.businessObject['getriebe:handler'] ?? '')} onBlur={event => modeling.updateModdleProperties(task, task.businessObject, { 'getriebe:handler': event.target.value || undefined })}/></label>}{task.businessObject.$type === 'bpmn:UserTask' && <><label>Potential owner role <select disabled={!features.has('user-task')} value={selectedRole} onChange={e => setAssignment('role', e.target.value)}><option value="">None</option>{roles.map(role => <option key={role.id} value={role.id}>{role.id}</option>)}</select></label><label>Assigned person field <select disabled={!features.has('user-task') || !features.has('personal-assignment')} value={selectedPerson} onChange={e => setAssignment('person', e.target.value)}><option value="">None</option>{fields.filter(field => field.itemSubjectRef?.structureRef?.endsWith(':string')).map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></>}
-    {(['input', 'output'] as const).map(direction => <div key={direction}><strong>{direction === 'input' ? 'Inputs' : 'Outputs'}</strong><ul>{(direction === 'input' ? task.businessObject.dataInputAssociations : task.businessObject.dataOutputAssociations)?.map((association, index) => <li key={index}><label>{direction === 'input' ? association.targetRef?.name ?? association.targetRef?.id : association.sourceRef?.[0]?.name ?? association.sourceRef?.[0]?.id} maps to <select disabled={!features.has('typed-data')} value={(direction === 'input' ? association.sourceRef?.[0]?.id : association.targetRef?.id) ?? ''} onChange={event => changeMapping(direction, association, event.target.value)}><option value="" disabled>Unknown field</option>{fields.map(field => <option key={field.id} value={field.id} disabled={!canMap(direction, association, field)}>{field.id}</option>)}</select></label></li>)}</ul><label>Add {direction} mapping <select disabled={!features.has('typed-data')} value="" onChange={e => addMapping(direction, e.target.value)}><option value="">Choose a field</option>{fields.map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></div>)}</details>}
+    {task && <details open><summary>Selected task</summary>{task.businessObject.$type === 'bpmn:ServiceTask' && <label>Handler key <input disabled={!features.has('service-task')} key={task.id} defaultValue={String(task.businessObject.get?.('getriebe:handler') ?? task.businessObject['getriebe:handler'] ?? '')} onBlur={event => modeling.updateModdleProperties(task, task.businessObject, { 'getriebe:handler': event.target.value || undefined })}/></label>}{task.businessObject.$type === 'bpmn:UserTask' && !isParallelReview && <><label>Potential owner role <select disabled={!features.has('user-task')} value={selectedRole} onChange={e => setAssignment('role', e.target.value)}><option value="">None</option>{roles.map(role => <option key={role.id} value={role.id}>{role.id}</option>)}</select></label><label>Assigned person field <select disabled={!features.has('user-task') || !features.has('personal-assignment')} value={selectedPerson} onChange={e => setAssignment('person', e.target.value)}><option value="">None</option>{fields.filter(field => itemKind(field.itemSubjectRef) === 'string').map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></>}
+    {(['input', 'output'] as const).filter(direction => !isParallelReview || direction === 'input').map(direction => <div key={direction}><strong>{direction === 'input' ? 'Inputs' : 'Outputs'}</strong><ul>{(direction === 'input' ? task.businessObject.dataInputAssociations : task.businessObject.dataOutputAssociations)?.map((association, index) => <li key={index}><label>{direction === 'input' ? association.targetRef?.name ?? association.targetRef?.id : association.sourceRef?.[0]?.name ?? association.sourceRef?.[0]?.id} maps to <select disabled={!features.has('typed-data')} value={(direction === 'input' ? association.sourceRef?.[0]?.id : association.targetRef?.id) ?? ''} onChange={event => changeMapping(direction, association, event.target.value)}><option value="" disabled>Unknown field</option>{fields.map(field => <option key={field.id} value={field.id} disabled={!canMap(direction, association, field)}>{field.id}</option>)}</select></label></li>)}</ul><label>Add {direction} mapping <select disabled={!features.has('typed-data')} value="" onChange={e => addMapping(direction, e.target.value)}><option value="">Choose a field</option>{fields.filter(field => !isParallelReview || !field.itemSubjectRef?.isCollection).map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></div>)}</details>}
     {!task && !xorPath && !selectedTimer && <p>Select a task, deadline or outgoing XOR path to edit its properties.</p>}{error && <p role="alert">{error}</p>}
   </section>;
 }
