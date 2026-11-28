@@ -129,3 +129,10 @@ Docker build on each push to `main`. A manual run builds both `linux/amd64`
 and `linux/arm64` and exports an OCI archive. To publish to GHCR, run the
 workflow on `main` with `publish` enabled. The run summary reports the image
 digest for deployment.
+
+## Getriebe development packages
+
+The workspace resolves `@getriebe` development packages through the configured
+Google Artifact Registry. Authenticate with `npm run registry:auth` after setting
+up Google Application Default Credentials. The helper writes short-lived
+credentials to the user's npm configuration. Run it again when they expire.
