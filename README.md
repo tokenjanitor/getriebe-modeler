@@ -109,3 +109,22 @@ method because the pinned version has no public refresh method. This is a
 version-sensitive dependency, exercised by the capability-change browser test;
 review it when updating diagram-js. The properties panel's multi-command
 handler groups related BPMN edits into one undo operation.
+
+## Container image
+
+Build and run the modeler locally:
+
+```sh
+docker build -t getriebe-modeler .
+docker run --rm -p 127.0.0.1:8080:8080 getriebe-modeler
+```
+
+The image serves the modeler on port 8080. To connect to an Effect server,
+route `/api/v1` to the server through the same browser origin. If the proxy
+mounts the modeler under a path such as `/modeler/`, strip that prefix when
+forwarding to the container and retain the trailing slash in the browser URL.
+
+The **Container image** GitHub Actions workflow builds for `linux/amd64` and
+`linux/arm64`. A manual run exports an OCI archive. To publish to GHCR, run
+the workflow on `main` with `publish` enabled. The run summary reports the
+image digest for deployment.
