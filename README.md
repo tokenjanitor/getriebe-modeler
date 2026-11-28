@@ -42,6 +42,13 @@ or change direct task mappings. Remapping keeps the port name and type and
 requires a matching field type. Each task output maps to a distinct field.
 Select an outgoing path of an XOR split to edit its condition or mark it as
 the default. Changing the default removes the condition from that path.
+
+Select a User Task and choose **Add deadline** to attach an interrupting
+Boundary Timer. Edit its duration in Getriebe properties, then use the
+timer's **Connect to other element** action for the timeout path. The
+connected profile must report `boundary-timer`, `user-task` and
+`expressions`. The editor uses an ISO 8601 duration such as `PT48H`
+and writes the Getriebe expression language through standard BPMN XML.
 Unsupported association forms and multiple
 I/O sets are not rewritten. Changing a field ID or type may require updating
 expressions; the editor does not rewrite arbitrary expression text.
@@ -62,6 +69,12 @@ cause and other keyboard configurations were not established. The MVP accepts
 that observed limitation.
 
 ## Server connection
+
+The deadline browser case in `npm run test:integration` also requires
+`GETRIEBE_DEADLINE_EXAMPLES` (the directory with the two server BPMN
+examples), `GETRIEBE_WORKLIST_ORIGIN` (the Worklist embedding lab proxying
+the same server), and `GETRIEBE_TEST_CLOCK_FILE` (the disposable clock file
+used by the deadline test server). Use a fresh test-server database.
 
 The modeler and API must be served from the same origin. Enter the API path
 (default `/api/v1`) and sign in. The browser owns the HttpOnly session cookie;

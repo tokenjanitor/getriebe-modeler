@@ -7,7 +7,7 @@ type Palette = { registerProvider(priority: number, provider: object): void };
 type ContextPad = { registerProvider(priority: number, provider: object): void };
 type Popup = { registerProvider(name: string, priority: number, provider: object): void };
 
-export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task'];
+export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer'];
 export type Profile = { features: Set<string> };
 
 export function createProfileModule(profile: Profile): ModuleDeclaration {
@@ -49,8 +49,18 @@ class ReplaceFilter {
   }
   getPopupMenuHeaderEntries() { return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => key === 'toggle-loop' && profile.features.has('activity-loop'))); }
 }
+class DeadlinePropertiesFilter {
+  static $inject = ['propertiesPanel'];
+  constructor(panel: { registerProvider(priority: number, provider: object): void }) { panel.registerProvider(500, this); }
+  getGroups(element: { businessObject?: { $type: string } }) {
+    return (groups: Array<{ id: string }>) => element.businessObject?.$type === 'bpmn:BoundaryEvent'
+      ? groups.filter(group => group.id !== 'timer')
+      : groups;
+  }
+}
 return {
-  __init__: ['paletteFilter', 'contextFilter', 'replaceFilter'],
+  __init__: ['paletteFilter', 'contextFilter', 'replaceFilter', 'deadlinePropertiesFilter'],
   paletteFilter: ['type', PaletteFilter], contextFilter: ['type', ContextFilter], replaceFilter: ['type', ReplaceFilter],
+  deadlinePropertiesFilter: ['type', DeadlinePropertiesFilter],
 };
 }

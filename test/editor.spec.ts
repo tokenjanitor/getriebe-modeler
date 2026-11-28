@@ -152,6 +152,46 @@ test('restricts palette, context pad and replacement choices', async ({ page }) 
   await expect(page.locator('[data-id="replace-with-service-task"]')).toBeVisible();
 });
 
+test('creates, connects, edits and reopens an interrupting deadline', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');
+  await expect(page.locator('.document')).toHaveText('order-approval');
+  await page.locator('.djs-shape[data-element-id="reviewOrder"]').click();
+  await page.getByRole('button', { name: 'Add deadline' }).click();
+  const timer = page.locator('.djs-shape.selected');
+  const timerId = await timer.getAttribute('data-element-id');
+  expect(timerId).toBeTruthy();
+  const duration = page.getByLabel('Duration', { exact: true });
+  await expect(duration).toHaveValue('PT48H');
+  await expect(page.getByRole('button', { name: /Connect exactly one outgoing timeout path/ })).toBeVisible();
+  await duration.fill('PT0.5S');
+  await duration.blur();
+  await page.getByTitle('Connect to other element', { exact: true }).click();
+  await page.locator('.djs-shape[data-element-id="reviseOrder"]').click();
+  await expect(page.getByRole('button', { name: /Connect exactly one outgoing timeout path/ })).toHaveCount(0);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export BPMN' }).click();
+  const path = (await (await download).path())!;
+  const xml = await readFile(path, 'utf8');
+  expect(xml).toMatch(/<bpmn:boundaryEvent[^>]*attachedToRef="reviewOrder"/);
+  expect(xml).toMatch(/<bpmn:timeDuration[^>]*xsi:type="bpmn:tFormalExpression"[^>]*>"PT0\.5S"<\/bpmn:timeDuration>/);
+  expect(xml).toContain('language="https://tokenjanitor.github.io/getriebe/languages/expression/v1"');
+  expect(xml).toContain(`sourceRef="${timerId}" targetRef="reviseOrder"`);
+  await page.locator('input[type=file]').setInputFiles({ name: 'timer-roundtrip.bpmn', mimeType: 'application/xml', buffer: Buffer.from(xml) });
+  await expect(page.locator('.document')).toHaveText('timer-roundtrip');
+  const reopened = page.locator(`.djs-shape[data-element-id="${timerId}"]`);
+  await expect(async () => {
+    await reopened.locator('.djs-hit').dispatchEvent('click', { button: 0, bubbles: true });
+    await expect(reopened).toHaveClass(/selected/, { timeout: 300 });
+  }).toPass({ timeout: 4_000 });
+  await expect(duration).toHaveValue('PT0.5S');
+  const invalid = xml.replace('"PT0.5S"', '"PT0S"');
+  await page.locator('input[type=file]').setInputFiles({ name: 'invalid-timer.bpmn', mimeType: 'application/xml', buffer: Buffer.from(invalid) });
+  const finding = page.getByRole('button', { name: /Enter a positive ISO 8601 duration/ });
+  await finding.click();
+  await expect(page.locator(`.djs-shape[data-element-id="${timerId}"]`)).toHaveClass(/selected/);
+});
+
 test('edits conditions and the default path of an XOR split', async ({ page }) => {
   await page.goto('/');
   await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');

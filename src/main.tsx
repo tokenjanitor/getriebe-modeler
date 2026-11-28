@@ -10,10 +10,11 @@ import { createProfileModule, defaultFeatures } from './profile';
 import { DomainPanel } from './domain';
 import { expressionLanguage, getriebeExtension } from './extension';
 import { Connection } from './connection';
+import { deadlineFeatures, inspectDeadline, type TimerElement } from './deadline';
 import { ServerClient, readProfile, type CapabilityReport } from './server';
 import './style.css';
 
-type Semantic = { $type: string; id?: string; eventDefinitions?: unknown[]; flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; loopCharacteristics?: Semantic; conditionExpression?: unknown };
+type Semantic = TimerElement & { flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; conditionExpression?: unknown; expressionLanguage?: string; sourceRef?: Semantic; targetRef?: Semantic };
 type DiagramElement = { id: string; businessObject: Semantic };
 type Finding = { id: string; message: string; selectable: boolean };
 
@@ -86,6 +87,12 @@ function App() {
       const nodes = (definitions?.rootElements ?? []).filter(element => element.$type === 'bpmn:Process').flatMap(process => [...(process.flowElements ?? []), ...(process.properties ?? [])]);
       setFindings(nodes.flatMap(element => {
         const type = element.$type;
+        if (type === 'bpmn:BoundaryEvent') {
+          const missing = deadlineFeatures.filter(feature => !profile.current.features.has(feature));
+          const message = missing.length ? `Required capability unavailable: ${missing.join(', ')}.` : inspectDeadline(element, nodes, definitions?.expressionLanguage);
+          const elementId = element.id ?? '(no ID)';
+          return message === undefined ? [] : [{ id: elementId, message, selectable: !!element.id && !!registry.get(element.id) }];
+        }
         const eventWithDefinition = ['bpmn:StartEvent', 'bpmn:EndEvent'].includes(type) && (element.eventDefinitions?.length ?? 0) > 0;
         const loopType = element.loopCharacteristics?.$type;
         const unsupportedLoop = loopType && loopType !== 'bpmn:StandardLoopCharacteristics';

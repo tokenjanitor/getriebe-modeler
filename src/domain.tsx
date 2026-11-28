@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type BpmnModeler from 'bpmn-js/lib/Modeler';
+import { canModelDeadline, durationText, initialDuration, invalidDuration, timerDefinition, type TimerElement, validDuration } from './deadline';
 import { expressionLanguage } from './extension';
 
-type Obj = {
+type Obj = TimerElement & {
   $type: string; get?(key: string): unknown; $parent?: Obj; $attrs?: Record<string, string>; 'getriebe:handler'?: string;
   id?: string; name?: string; body?: string; structureRef?: string;
   rootElements?: Obj[]; properties?: Obj[]; flowElements?: Obj[]; itemSubjectRef?: Obj;
@@ -11,14 +12,19 @@ type Obj = {
   dataInputRefs?: Obj[]; dataOutputRefs?: Obj[]; dataInputAssociations?: Obj[]; dataOutputAssociations?: Obj[];
   sourceRef?: Obj[]; targetRef?: Obj; transformation?: Obj; assignment?: Obj[];
   default?: Obj; conditionExpression?: Obj; language?: string;
+  eventDefinitions?: Obj[]; timeDuration?: Obj; attachedToRef?: Obj;
 };
 type Element = { id: string; businessObject: Obj; source?: Element; labelTarget?: Element };
-type Modeling = { updateModdleProperties(element: Element, target: Obj, values: object): void };
+type Shape = Element & { x: number; y: number; width: number; height: number };
+type Modeling = {
+  updateModdleProperties(element: Element, target: Obj, values: object): void;
+  createShape(attrs: { type: string; businessObject: Obj }, point: { x: number; y: number }, target: Shape, hints: { attach: true }): Shape;
+};
 type Factory = { create(type: string, values?: object): Obj; ids: { assigned(id: string): unknown } };
 type Command = { cmd: string; context: object };
 type CommandStack = { execute(command: string, context: Command[]): void };
 type Events = { on(event: string, listener: () => void): void; off(event: string, listener: () => void): void };
-type Selection = { get(): Element[] };
+type Selection = { get(): Element[]; select(element: Element): void };
 type Canvas = { getRootElement(): Element };
 
 function id(prefix: string): string { return `${prefix}_${crypto.randomUUID().replaceAll('-', '')}`; }
@@ -58,7 +64,8 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   const process = root?.businessObject;
   if (!process || process.$type !== 'bpmn:Process' || !process.$parent) return <section className="domain"><h2>Getriebe properties</h2><p>Open an executable process to edit its fields.</p></section>;
   const definitions = process.$parent;
-  const selection = (modeler.get('selection') as Selection).get()[0];
+  const selectionTool = modeler.get('selection') as Selection;
+  const selection = selectionTool.get()[0];
   const current = selection?.labelTarget ?? selection;
   const flow = current?.businessObject;
   const gateway = current?.source?.businessObject;
@@ -67,13 +74,32 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
       && element.get?.('sourceRef') === gateway).length ?? 0) > 1 ? { flow, gateway } : undefined;
   const task = current && ['bpmn:UserTask', 'bpmn:ServiceTask'].includes(current.businessObject.$type) ? current : undefined;
   const factory = modeler.get('moddle') as Factory;
+  const bpmnFactory = modeler.get('bpmnFactory') as Pick<Factory, 'create'>;
   const modeling = modeler.get('modeling') as Modeling;
+  const registry = modeler.get('elementRegistry') as { getAll(): Element[]; get(id: string): Element | undefined };
+  const userTask = task?.businessObject.$type === 'bpmn:UserTask' ? task : undefined;
+  const selectedTimer = timerDefinition(current?.businessObject) ? current : undefined;
+  const timer = selectedTimer?.businessObject.eventDefinitions?.[0];
+  const attached = userTask && process.flowElements?.find(node => node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === userTask.businessObject);
+  const canEditDeadline = canModelDeadline(features);
+  function makeDuration(duration: string, event: Obj) {
+    return parent(factory.create('bpmn:FormalExpression', { body: JSON.stringify(duration), language: expressionLanguage }), event);
+  }
+  function addDeadline(taskShape: Shape) {
+    const event = bpmnFactory.create('bpmn:BoundaryEvent', { cancelActivity: true });
+    const definition = parent(factory.create('bpmn:TimerEventDefinition'), event);
+    definition.timeDuration = makeDuration(initialDuration, definition);
+    event.eventDefinitions = [definition];
+    const point = { x: Math.round(taskShape.x + taskShape.width * 0.7), y: taskShape.y + taskShape.height };
+    const shape = modeling.createShape({ type: 'bpmn:BoundaryEvent', businessObject: event }, point, taskShape, { attach: true });
+    selectionTool.select(shape);
+  }
   const change = (target: Obj, properties: object, element = root): Command => ({ cmd: 'element.updateModdleProperties', context: { element, moddleElement: target, properties } });
   const claim = (object: Obj, claiming = true): Command => ({ cmd: 'id.updateClaim', context: { id: object.id, element: object, claiming } });
   const execute = (commands: Command[]) => (modeler.get('commandStack') as CommandStack).execute('properties-panel.multi-command-executor', commands);
   const fields = [...(process.properties ?? []), ...(process.flowElements ?? []).filter(item => item.$type === 'bpmn:DataObject')];
   const roles = (definitions.rootElements ?? []).filter(item => item.$type === 'bpmn:Resource');
-  const diagramIds = (modeler.get('elementRegistry') as { getAll(): Element[] }).getAll().map(element => element.id);
+  const diagramIds = registry.getAll().map(element => element.id);
   const existing = new Set((definitions.rootElements ?? []).map(item => item.id).concat(fields.map(item => item.id), diagramIds));
   function addField(event: FormEvent) {
     event.preventDefault(); setError('');
@@ -210,6 +236,35 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   return <section className="domain"><h2>Getriebe properties</h2>
     <details open><summary>Process fields</summary><fieldset disabled={!features.has('typed-data')}><ul>{fields.map(field => <li key={field.id}><label>Field ID <input defaultValue={field.id} key={field.id} onBlur={event => { const value = event.target.value; if (value === field.id) return; if (!validId(value) || existing.has(value) || !!factory.ids.assigned(value)) { event.target.value = field.id ?? ''; setError('Choose a unique field ID starting with a letter or underscore.'); return; } renameField(field, value); }}/></label><label>Field type <select value={field.itemSubjectRef?.structureRef?.split(':').pop() ?? ''} onChange={event => changeType(field, event.target.value)}><option value="" disabled>Unknown type</option>{['string', 'boolean', 'long', 'decimal'].map(type => <option key={type}>{type}</option>)}</select></label></li>)}</ul><form onSubmit={addField}><label>Field ID <input value={fieldName} onChange={e => setFieldName(e.target.value)} /></label><label>Type <select value={fieldType} onChange={e => setFieldType(e.target.value)}>{['string', 'boolean', 'long', 'decimal'].map(type => <option key={type}>{type}</option>)}</select></label><button>Add field</button></form></fieldset></details>
     <details><summary>Roles</summary><fieldset disabled={!features.has('user-task')}><ul>{roles.map(role => <li key={role.id}>{role.id}</li>)}</ul><form onSubmit={addRole}><label>Role key <input value={roleName} onChange={e => setRoleName(e.target.value)} /></label><button>Add role</button></form></fieldset></details>
+    {userTask && canEditDeadline && <details open>
+      <summary>Deadline</summary>
+      {attached?.id ? <button type="button" onClick={() => {
+        const shape = registry.get(attached.id!);
+        if (shape) selectionTool.select(shape);
+      }}>Edit deadline</button> : <button type="button"
+        disabled={userTask.businessObject.loopCharacteristics !== undefined}
+        onClick={() => addDeadline(userTask as Shape)}>Add deadline</button>}
+    </details>}
+    {selectedTimer && timer && <details open>
+      <summary>Deadline</summary>
+      <label>Duration
+        <input placeholder="PT48H" disabled={!canEditDeadline}
+          key={JSON.stringify([selectedTimer.id, timer.timeDuration?.body])}
+          defaultValue={durationText(timer.timeDuration) ?? ''}
+          onBlur={event => {
+            const value = event.target.value.trim();
+            if (!validDuration(value)) {
+              event.target.setCustomValidity(invalidDuration);
+              event.target.reportValidity();
+              return;
+            }
+            if (durationText(timer.timeDuration) !== value || timer.timeDuration?.language !== expressionLanguage)
+              modeling.updateModdleProperties(selectedTimer, timer, { timeDuration: makeDuration(value, timer), timeDate: undefined, timeCycle: undefined });
+          }}
+          onInput={event => event.currentTarget.setCustomValidity('')} />
+      </label>
+      <p>Connect the timer’s outgoing Sequence Flow to the timeout path.</p>
+    </details>}
     {xorPath && <details open>
       <summary>XOR path</summary>
       <label className="default-path">
@@ -228,6 +283,6 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     </details>}
     {task && <details open><summary>Selected task</summary>{task.businessObject.$type === 'bpmn:ServiceTask' && <label>Handler key <input disabled={!features.has('service-task')} key={task.id} defaultValue={String(task.businessObject.get?.('getriebe:handler') ?? task.businessObject['getriebe:handler'] ?? '')} onBlur={event => modeling.updateModdleProperties(task, task.businessObject, { 'getriebe:handler': event.target.value || undefined })}/></label>}{task.businessObject.$type === 'bpmn:UserTask' && <><label>Potential owner role <select disabled={!features.has('user-task')} value={selectedRole} onChange={e => setAssignment('role', e.target.value)}><option value="">None</option>{roles.map(role => <option key={role.id} value={role.id}>{role.id}</option>)}</select></label><label>Assigned person field <select disabled={!features.has('user-task') || !features.has('personal-assignment')} value={selectedPerson} onChange={e => setAssignment('person', e.target.value)}><option value="">None</option>{fields.filter(field => field.itemSubjectRef?.structureRef?.endsWith(':string')).map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></>}
     {(['input', 'output'] as const).map(direction => <div key={direction}><strong>{direction === 'input' ? 'Inputs' : 'Outputs'}</strong><ul>{(direction === 'input' ? task.businessObject.dataInputAssociations : task.businessObject.dataOutputAssociations)?.map((association, index) => <li key={index}><label>{direction === 'input' ? association.targetRef?.name ?? association.targetRef?.id : association.sourceRef?.[0]?.name ?? association.sourceRef?.[0]?.id} maps to <select disabled={!features.has('typed-data')} value={(direction === 'input' ? association.sourceRef?.[0]?.id : association.targetRef?.id) ?? ''} onChange={event => changeMapping(direction, association, event.target.value)}><option value="" disabled>Unknown field</option>{fields.map(field => <option key={field.id} value={field.id} disabled={!canMap(direction, association, field)}>{field.id}</option>)}</select></label></li>)}</ul><label>Add {direction} mapping <select disabled={!features.has('typed-data')} value="" onChange={e => addMapping(direction, e.target.value)}><option value="">Choose a field</option>{fields.map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></div>)}</details>}
-    {!task && !xorPath && <p>Select a task or an outgoing XOR path to edit its properties.</p>}{error && <p role="alert">{error}</p>}
+    {!task && !xorPath && !selectedTimer && <p>Select a task, deadline or outgoing XOR path to edit its properties.</p>}{error && <p role="alert">{error}</p>}
   </section>;
 }

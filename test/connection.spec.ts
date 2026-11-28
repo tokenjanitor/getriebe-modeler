@@ -32,6 +32,11 @@ test('applies a server profile, reports diagnostics, and keeps a scoped last-kno
   await page.getByText('General', { exact: true }).click();
   await page.getByLabel('Name', { exact: true }).fill('Changed start');
   await expect(page.locator('.report')).toHaveCount(0);
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('input[type=file]').setInputFiles('test/fixtures/order-approval.bpmn');
+  await expect(page.locator('.document')).toContainText('order-approval');
+  await page.locator('.djs-shape[data-element-id="reviewOrder"]').click();
+  await expect(page.getByRole('button', { name: 'Add deadline' })).toHaveCount(0);
   offline = true;
   await page.getByRole('button', { name: 'Validate', exact: true }).click();
   await expect(page.getByText('Connection error', { exact: true })).toBeVisible();

@@ -1,5 +1,6 @@
-import { readFile } from 'node:fs/promises';
-import { test, expect } from '@playwright/test';
+import { copyFile, readFile, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test, expect, type Page } from '@playwright/test';
 import { selectFlow } from './diagram';
 
 test.skip(process.env.GETRIEBE_INTEGRATION !== '1', 'Requires an isolated configured Getriebe server');
@@ -120,4 +121,118 @@ test('falls back to the last known profile when the connected server becomes unr
   await expect(page.getByText(/^Last known profile for endpoint/)).toBeVisible();
   await page.reload();
   await expect(page.getByText(/^Last known profile for endpoint/)).toBeVisible();
+});
+
+const examplesDirectory = process.env.GETRIEBE_DEADLINE_EXAMPLES;
+const worklistOrigin = process.env.GETRIEBE_WORKLIST_ORIGIN;
+const clockFile = process.env.GETRIEBE_TEST_CLOCK_FILE;
+
+async function setTime(path: string, time: number) {
+  const pending = `${path}.next`;
+  await writeFile(pending, String(time));
+  await rename(pending, path);
+}
+
+async function post(page: Page, path: string, data: unknown) {
+  const origin = new URL(page.url()).origin;
+  const csrf = await page.request.get(`${origin}/api/v1/session/csrf`);
+  expect(csrf.ok()).toBe(true);
+  const { csrfToken } = await csrf.json() as { csrfToken: string };
+  return page.request.post(`${origin}/api/v1${path}`, { headers: { Origin: origin, 'X-CSRF-Token': csrfToken }, data });
+}
+
+async function signInToWorklist(page: Page, origin: string, username: string) {
+  await page.goto(origin);
+  await page.getByLabel('Username').fill(username);
+  await page.getByLabel('Password').fill(username);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.locator('.host-a').getByRole('heading', { name: 'Worklist' })).toBeVisible();
+}
+
+test('runs the exported deadline examples from Modeler through the Worklist', async ({ page, browser }) => {
+  test.skip(!examplesDirectory || !worklistOrigin || !clockFile, 'Requires the deadline fixtures, Worklist origin and an isolated controllable server clock');
+  const startTime = 1_800_000_000_000;
+  await setTime(clockFile!, startTime);
+  await page.goto('/');
+  await page.getByLabel('Username').fill('admin');
+  await page.getByLabel('Password').fill('admin');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText(/^Live profile from/)).toBeVisible();
+  expect((await post(page, '/roles', { key: 'senior-reviewer', name: 'Senior reviewer' })).status()).toBe(201);
+  expect((await post(page, '/users', { username: 'senior-reviewer', password: 'senior-reviewer', roles: ['senior-reviewer'] })).status()).toBe(201);
+
+  const models: { modelId: string; versionId: string }[] = [];
+  for (const [name, duration] of [
+    ['order-approval-with-deadline.bpmn', 'PT48H'],
+    ['order-approval-deadline-demo.bpmn', 'PT1M'],
+  ]) {
+    await page.locator('input[type=file]').setInputFiles(join(examplesDirectory!, name!));
+    await expect(page.locator('.document')).toHaveText(name!.replace('.bpmn', ''));
+    await page.locator('.djs-shape[data-element-id="reviewOrder"]').click();
+    await page.getByRole('button', { name: 'Edit deadline' }).click();
+    await expect(page.getByLabel('Duration', { exact: true })).toHaveValue(duration!);
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export BPMN' }).click();
+    const exportPath = (await (await download).path())!;
+    const exportDirectory = process.env.GETRIEBE_DEADLINE_EXPORT_DIR;
+    if (exportDirectory) await copyFile(exportPath, join(exportDirectory, name!));
+    const exported = await readFile(exportPath, 'utf8');
+    expect(exported).toContain('attachedToRef="reviewOrder"');
+    expect(exported).toContain('sourceRef="reviewDeadline" targetRef="seniorReview"');
+    await page.locator('input[type=file]').setInputFiles({ name: `exported-${name}`, mimeType: 'application/xml', buffer: Buffer.from(exported) });
+    await expect(page.locator('.document')).toContainText('exported-');
+    const reply = page.waitForResponse(response => response.url().endsWith('/api/v1/deployments') && response.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Validate and deploy' }).click();
+    const deployed = await reply;
+    expect(deployed.status(), await deployed.text()).toBe(201);
+    models.push(await deployed.json() as { modelId: string; versionId: string });
+    await expect(page.getByRole('heading', { name: 'Validation: deployable' })).toBeVisible();
+  }
+
+  const requester = await browser.newPage();
+  const reviewer = await browser.newPage();
+  const senior = await browser.newPage();
+  try {
+    await Promise.all([
+      signInToWorklist(requester, worklistOrigin!, 'requester'),
+      signInToWorklist(reviewer, worklistOrigin!, 'reviewer'),
+      signInToWorklist(senior, worklistOrigin!, 'senior-reviewer'),
+    ]);
+    const ids: string[] = [];
+    for (const { modelId, versionId } of models) {
+      const started = await post(requester, `/models/${modelId}/instances`, { versionId, data: { amount: '23' } });
+      expect(started.status(), await started.text()).toBe(201);
+      ids.push((await started.json() as { id: string }).id);
+    }
+    const [normalId, demoId] = ids;
+    const reviewerList = reviewer.locator('.host-a');
+    await reviewerList.getByRole('button', { name: 'Refresh' }).click();
+    const normal = reviewerList.getByRole('listitem').filter({ hasText: normalId! });
+    const demo = reviewerList.getByRole('listitem').filter({ hasText: demoId! });
+    await expect(normal.locator('time')).toHaveAttribute('datetime', new Date(startTime + 172_800_000).toISOString());
+    await expect(demo.locator('time')).toHaveAttribute('datetime', new Date(startTime + 60_000).toISOString());
+    await normal.getByRole('button', { name: 'Claim' }).click();
+    await expect(normal.getByRole('button', { name: 'Release' })).toBeVisible();
+    const read = await reviewer.request.get(`${worklistOrigin}/api/v1/worklist?instanceId=${normalId}`);
+    const { items: [normalTask] } = await read.json() as { items: [{ id: string }] };
+    const detail = await reviewer.request.get(`${worklistOrigin}/api/v1/tasks/${normalTask.id}`);
+    const { currentAttempt } = await detail.json() as { currentAttempt: { id: string } };
+    expect((await post(reviewer, `/tasks/${normalTask.id}/complete`, { attemptId: currentAttempt.id, result: { approved: true } })).status()).toBe(200);
+    await reviewerList.getByRole('button', { name: 'Refresh' }).click();
+    await expect(normal).toHaveCount(0);
+    await demo.getByRole('button', { name: 'Claim' }).click();
+    await expect(demo.getByRole('button', { name: 'Release' })).toBeVisible();
+    await setTime(clockFile!, startTime + 60_000);
+    await expect.poll(async () => {
+      const response = await senior.request.get(`${worklistOrigin}/api/v1/worklist?instanceId=${demoId}`);
+      return (await response.json() as { items: { bpmnElementId: string }[] }).items.map(({ bpmnElementId }) => bpmnElementId);
+    }, { timeout: 8_000 }).toEqual(['seniorReview']);
+    await demo.getByRole('button', { name: 'Release' }).click();
+    await expect(reviewerList.getByRole('alert')).toHaveText('The task was withdrawn at its deadline.');
+    await expect(demo).toHaveCount(0);
+    await senior.locator('.host-a').getByRole('button', { name: 'Refresh' }).click();
+    await expect(senior.locator('.host-a').getByRole('listitem').filter({ hasText: demoId! })).toContainText('seniorReview');
+  } finally {
+    await Promise.all([requester.close(), reviewer.close(), senior.close()]);
+  }
 });
