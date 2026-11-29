@@ -261,6 +261,8 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
   await expect(review.locator('[data-marker="parallel"]')).toHaveCount(1);
   await review.click();
   await expect(page.getByRole('combobox', { name: 'Input collection' })).toHaveValue('reviewKinds');
+  await expect(page.getByRole('combobox', { name: 'Output collection' })).toHaveValue('reviewVotes');
+  await expect(page.getByText('Local fields (Review round)')).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Role 3' })).toHaveValue('compliance-reviewer');
   await expect(page.getByRole('button', { name: 'Add deadline' })).toHaveCount(0);
   await page.locator('.djs-shape[data-element-id="confirmOrder"]').click();
@@ -269,6 +271,8 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export BPMN' }).click();
   const xml = await readFile((await (await download).path())!, 'utf8');
+  expect(xml).toContain('subProcess id="reviewRound"');
+  expect(xml).toContain('getriebe:handler="all-reviews-approved"');
   const exportFile = info.outputPath('combined-order-export.bpmn');
   await writeFile(exportFile, xml);
   if (process.env.GETRIEBE_PARALLEL_EXPORT) await writeFile(process.env.GETRIEBE_PARALLEL_EXPORT, xml);
@@ -289,7 +293,7 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
   async function details(id: string) {
     const reply = await get(requester, `/instances/${id}`);
     expect(reply.status(), await reply.text()).toBe(200);
-    return await reply.json() as { status: string; data: { reviewVotes?: boolean[]; amount: string }; userTasks: { id: string; bpmnElementId: string; multiInstance?: { roundId: string; item: string } }[] };
+    return await reply.json() as { status: string; data: { reviewVotes?: boolean[]; amount: string; approved?: boolean }; userTasks: { id: string; bpmnElementId: string; scopePath?: { id: string; bpmnElementId: string }[]; multiInstance?: { roundId: string; item: string } }[] };
   }
   async function start(reviewKinds: string[]) {
     const reply = await post(requester, `/models/${modelId}/instances`, { versionId, data: { amount: '125.5', reviewKinds } });
@@ -301,6 +305,7 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
     await list.getByRole('button', { name: 'Refresh' }).click();
     const row = list.getByRole('listitem').filter({ hasText: instance }).filter({ has: actor.getByRole('heading', { name: title, exact: true }) });
     await expect(row).toBeVisible();
+    if (element === 'reviewOrder') await expect(row).toContainText('Sub-Process reviewRound');
     await row.getByRole('button', { name: 'Claim' }).click();
     await expect(row.getByRole('button', { name: 'Release' })).toBeVisible();
     const current = await details(instance);
@@ -308,38 +313,56 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
       (entry.multiInstance === undefined || title === `${element} · ${entry.multiInstance.item}`));
     expect(task).toBeDefined();
     const read = await get(actor, `/tasks/${task!.id}`);
-    const { currentAttempt } = await read.json() as { currentAttempt: { id: string } };
+    const { currentAttempt } = await read.json() as { currentAttempt: { id: string; inputs: Record<string, unknown> } };
     const accepted = await post(actor, `/tasks/${task!.id}/complete`, { attemptId: currentAttempt.id, result });
     expect(accepted.status(), await accepted.text()).toBe(200);
+    return currentAttempt.inputs;
   }
 
   try {
     await Promise.all(pages.map((actor, index) => signInToWorklist(actor, worklistOrigin!, ['requester', 'budget', 'einkauf', 'compliance', 'reviewer', 'senior-reviewer'][index]!)));
     const two = await start(['budget', 'einkauf']);
     await perform(purchasing, two, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: true });
-    expect((await details(two)).data.reviewVotes).toBeUndefined();
+    const waiting = await details(two);
+    expect(waiting.data.approved).toBeUndefined();
+    expect(waiting.data.reviewVotes).toBeUndefined();
+    expect(waiting.userTasks.map(task => task.bpmnElementId)).toEqual(['reviewOrder']);
     await perform(budget, two, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
-    expect((await details(two)).data.reviewVotes).toEqual([true, true]);
+    await expect.poll(async () => (await details(two)).userTasks.map(task => task.bpmnElementId)).toEqual(['confirmOrder']);
+    expect((await details(two)).data).toMatchObject({ approved: true });
+    expect((await details(two)).data.reviewVotes).toBeUndefined();
     await perform(confirmer, two, 'confirmOrder', 'confirmOrder', {});
     expect((await details(two)).status).toBe('completed');
 
     const three = await start(['budget', 'einkauf', 'compliance']);
-    const firstRound = (await details(three)).userTasks[0]?.multiInstance?.roundId;
+    const first = (await details(three)).userTasks[0];
+    const firstRound = first?.multiInstance?.roundId;
+    const firstScope = first?.scopePath?.[0]?.id;
     expect(firstRound).toBeTruthy();
+    expect(firstScope).toBeTruthy();
     await perform(compliance, three, 'reviewOrder', 'reviewOrder · compliance', { reviewVote: true });
     await perform(purchasing, three, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: false });
     expect((await details(three)).data.reviewVotes).toBeUndefined();
     await perform(budget, three, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
-    expect((await details(three)).data.reviewVotes).toEqual([true, false, true]);
+    await expect.poll(async () => (await details(three)).userTasks.map(task => task.bpmnElementId)).toEqual(['reviseOrder']);
+    expect((await details(three)).data.approved).toBe(false);
+    expect((await details(three)).data.reviewVotes).toBeUndefined();
     await perform(requester, three, 'reviseOrder', 'reviseOrder', { amount: '250' });
     const next = await details(three);
     expect(next.data.amount).toBe('250');
     expect(next.userTasks).toHaveLength(3);
     expect(next.userTasks.every(task => task.multiInstance?.roundId !== firstRound)).toBe(true);
-    await perform(budget, three, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
+    const nextScope = next.userTasks[0]?.scopePath?.[0]?.id;
+    expect(nextScope).toBeTruthy();
+    expect(nextScope).not.toEqual(firstScope);
+    expect(next.userTasks.every(task => task.scopePath?.[0]?.id === nextScope)).toBe(true);
+    const secondRoundInputs = await perform(budget, three, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
+    expect(secondRoundInputs.amount).toBe('250');
     await perform(compliance, three, 'reviewOrder', 'reviewOrder · compliance', { reviewVote: true });
     await perform(purchasing, three, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: true });
-    expect((await details(three)).data.reviewVotes).toEqual([true, true, true]);
+    await expect.poll(async () => (await details(three)).userTasks.map(task => task.bpmnElementId)).toEqual(['confirmOrder']);
+    expect((await details(three)).data.approved).toBe(true);
+    expect((await details(three)).data.reviewVotes).toBeUndefined();
     await setTime(clockFile!, now + 60_000);
     await expect.poll(async () => (await details(three)).userTasks.map(task => task.bpmnElementId)).toEqual(['seniorSignoff']);
     await perform(senior, three, 'seniorSignoff', 'seniorSignoff', {});
