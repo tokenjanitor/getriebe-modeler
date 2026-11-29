@@ -30,6 +30,11 @@ add a decimal input and string-list output through the task mappings, then
 open the Unique table template. **Validate** checks the table and its port
 bindings on the connected Effect server.
 
+Select a Script Task to choose its language, edit the source and bind typed
+process fields. A Script Task has one output. A connected server supplies
+the list of available languages. An imported task keeps its language, source
+and bindings when the connected server cannot execute that language.
+
 The project's own code is licensed under MIT OR Apache-2.0. Third-party
 components retain their own licenses and conditions; see
 [third-party notices](THIRD-PARTY-NOTICES.txt) and [license assessment](THIRD-PARTY.md).

@@ -4,11 +4,12 @@ import { canModelDeadline, durationText, initialDuration, invalidDuration, timer
 import { businessRuleTask, decisionCapability, decisionExtensionType, decisionTemplate, DecisionTableDialog } from './decision-table';
 import { expressionLanguage } from './extension';
 import { enclosingScope, isSubProcess, localFields, scopedElements, visibleFields } from './scopes';
+import { scriptLanguages, scriptTask } from './script-task';
 import { ParallelReviewForm, parallelLoopType, parallelReviewFeatures, readLookup, type ParallelReview } from './parallel-review';
 
 type Obj = TimerElement & {
   $type: string; get?(key: string): unknown; $parent?: Obj; $attrs?: Record<string, string>; 'getriebe:handler'?: string;
-  id?: string; name?: string; body?: string; structureRef?: string;
+  id?: string; name?: string; body?: string; structureRef?: string; scriptFormat?: string; script?: string;
   extensionElements?: Obj; values?: Obj[]; xml?: string;
   rootElements?: Obj[]; properties?: Obj[]; flowElements?: Obj[]; itemSubjectRef?: Obj;
   resources?: Obj[]; resourceRef?: Obj; resourceAssignmentExpression?: Obj; expression?: Obj;
@@ -85,12 +86,17 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   const xorPath = flow?.$type === 'bpmn:SequenceFlow' && gateway?.$type === 'bpmn:ExclusiveGateway'
     && (scope.flowElements?.filter(element => element.$type === 'bpmn:SequenceFlow'
       && element.get?.('sourceRef') === gateway).length ?? 0) > 1 ? { flow, gateway } : undefined;
-  const task = current && ['bpmn:UserTask', 'bpmn:ServiceTask', businessRuleTask].includes(current.businessObject.$type) ? current : undefined;
+  const task = current && ['bpmn:UserTask', 'bpmn:ServiceTask', businessRuleTask, scriptTask].includes(current.businessObject.$type) ? current : undefined;
   const factory = modeler.get('moddle') as Factory;
   const bpmnFactory = modeler.get('bpmnFactory') as Pick<Factory, 'create'>;
   const modeling = modeler.get('modeling') as Modeling;
   const registry = modeler.get('elementRegistry') as { getAll(): Element[]; get(id: string): Element | undefined };
   const ruleTask = task?.businessObject.$type === businessRuleTask ? task : undefined;
+  const selectedScript = task?.businessObject.$type === scriptTask ? task : undefined;
+  const availableLanguages = scriptLanguages.filter(({ capability }) => features.has(capability));
+  const currentFormat = selectedScript?.businessObject.scriptFormat;
+  const currentLanguage = scriptLanguages.find(({ format }) => format === currentFormat);
+  const unavailableFormat = currentFormat && !availableLanguages.some(({ format }) => format === currentFormat);
   const userTask = task?.businessObject.$type === 'bpmn:UserTask' ? task : undefined;
   const selectedTimer = timerDefinition(current?.businessObject) ? current : undefined;
   const timer = selectedTimer?.businessObject.eventDefinitions?.[0];
@@ -278,6 +284,7 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     if ((spec.inputSets?.length ?? 0) > 1 || (spec.outputSets?.length ?? 0) > 1) { setError('Multiple I/O sets are unsupported; this task was not changed.'); return; }
     const ports = isInput ? spec.dataInputs : spec.dataOutputs;
     if (ruleTask && ports?.length) { setError('A decision table allows one input and one output mapping.'); return; }
+    if (selectedScript && !isInput && ports?.length) { setError('A Script Task allows one output mapping.'); return; }
     if (ports?.some(port => port.name === field.id)) { setError('A port with this name already exists.'); return; }
     const otherSetName = isInput ? 'outputSets' : 'inputSets';
     const otherSet = spec[otherSetName]?.[0] ?? parent(factory.create(isInput ? 'bpmn:OutputSet' : 'bpmn:InputSet'), spec);
@@ -431,12 +438,31 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
       </label>}
       <p>The default path has no condition. Every other path needs a Getriebe boolean expression.</p>
     </details>}
+    {selectedScript && <details open>
+      <summary>Script Task</summary>
+      <label>Script language
+        <select value={currentFormat ?? ''} disabled={availableLanguages.length === 0}
+          onChange={event => modeling.updateModdleProperties(selectedScript, selectedScript.businessObject, { scriptFormat: event.target.value })}>
+          <option value="" disabled>Choose a language</option>
+          {unavailableFormat && <option value={currentFormat} disabled>{currentLanguage?.label ?? currentFormat} (unavailable)</option>}
+          {availableLanguages.map(({ format, label }) => <option key={format} value={format}>{label}</option>)}
+        </select>
+      </label>
+      <label>Script source
+        <textarea className="script-source" key={JSON.stringify([selectedScript.id, selectedScript.businessObject.script])}
+          defaultValue={selectedScript.businessObject.script ?? ''}
+          onBlur={event => {
+            if (event.currentTarget.value !== (selectedScript.businessObject.script ?? ''))
+              modeling.updateModdleProperties(selectedScript, selectedScript.businessObject, { script: event.currentTarget.value });
+          }} />
+      </label>
+    </details>}
     {ruleTask && <details open><summary>Decision table</summary>
       <button type="button" disabled={!features.has(decisionCapability)} onClick={event => openDecision(ruleTask, event.currentTarget)}>Edit decision table</button>
     </details>}
     {decision && <DecisionTableDialog initialXml={decision.xml} opener={decision.opener} onCancel={() => setDecision(undefined)} onApply={xml => saveDecision(decision.task, xml)} />}
     {task && <details open><summary>Selected task</summary>{task.businessObject.$type === 'bpmn:ServiceTask' && <label>Handler key <input disabled={!features.has('service-task')} key={task.id} defaultValue={String(task.businessObject.get?.('getriebe:handler') ?? task.businessObject['getriebe:handler'] ?? '')} onBlur={event => modeling.updateModdleProperties(task, task.businessObject, { 'getriebe:handler': event.target.value || undefined })}/></label>}{task.businessObject.$type === 'bpmn:UserTask' && !isParallelReview && <><label>Potential owner role <select disabled={!features.has('user-task')} value={selectedRole} onChange={e => setAssignment('role', e.target.value)}><option value="">None</option>{roles.map(role => <option key={role.id} value={role.id}>{role.id}</option>)}</select></label><label>Assigned person field <select disabled={!features.has('user-task') || !features.has('personal-assignment')} value={selectedPerson} onChange={e => setAssignment('person', e.target.value)}><option value="">None</option>{fields.filter(field => itemKind(field.itemSubjectRef) === 'string').map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></>}
-    {(['input', 'output'] as const).filter(direction => !isParallelReview || direction === 'input').map(direction => <div key={direction}><strong>{direction === 'input' ? 'Inputs' : 'Outputs'}</strong><ul>{(direction === 'input' ? task.businessObject.dataInputAssociations : task.businessObject.dataOutputAssociations)?.map((association, index) => <li key={index}><label>{direction === 'input' ? association.targetRef?.name ?? association.targetRef?.id : association.sourceRef?.[0]?.name ?? association.sourceRef?.[0]?.id} maps to <select disabled={!features.has('typed-data')} value={(direction === 'input' ? association.sourceRef?.[0]?.id : association.targetRef?.id) ?? ''} onChange={event => changeMapping(direction, association, event.target.value)}><option value="" disabled>Unknown field</option>{fields.map(field => <option key={field.id} value={field.id} disabled={!canMap(direction, association, field)}>{field.id}</option>)}</select></label></li>)}</ul><label>Add {direction} mapping <select disabled={!features.has('typed-data')} value="" onChange={e => addMapping(direction, e.target.value)}><option value="">Choose a field</option>{fields.filter(field => (!isParallelReview || !field.itemSubjectRef?.isCollection) && (!ruleTask || itemKind(field.itemSubjectRef) === (direction === 'input' ? 'decimal' : 'string-list'))).map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></div>)}</details>}
+    {(['input', 'output'] as const).filter(direction => !isParallelReview || direction === 'input').map(direction => <div key={direction}><strong>{direction === 'input' ? 'Inputs' : 'Outputs'}</strong><ul>{(direction === 'input' ? task.businessObject.dataInputAssociations : task.businessObject.dataOutputAssociations)?.map((association, index) => <li key={index}><label>{direction === 'input' ? association.targetRef?.name ?? association.targetRef?.id : association.sourceRef?.[0]?.name ?? association.sourceRef?.[0]?.id} maps to <select disabled={!features.has('typed-data')} value={(direction === 'input' ? association.sourceRef?.[0]?.id : association.targetRef?.id) ?? ''} onChange={event => changeMapping(direction, association, event.target.value)}><option value="" disabled>Unknown field</option>{fields.map(field => <option key={field.id} value={field.id} disabled={!canMap(direction, association, field)}>{field.id}</option>)}</select></label></li>)}</ul><label>Add {direction} mapping <select disabled={!features.has('typed-data') || (direction === 'output' && !!selectedScript?.businessObject.ioSpecification?.dataOutputs?.length)} value="" onChange={e => addMapping(direction, e.target.value)}><option value="">Choose a field</option>{fields.filter(field => (!isParallelReview || !field.itemSubjectRef?.isCollection) && (!ruleTask || itemKind(field.itemSubjectRef) === (direction === 'input' ? 'decimal' : 'string-list'))).map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></div>)}</details>}
     {!task && !xorPath && !selectedTimer && <p>Select a task, deadline or outgoing XOR path to edit its properties.</p>}{error && <p role="alert">{error}</p>}
   </section>;
 }

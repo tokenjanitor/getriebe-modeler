@@ -14,11 +14,12 @@ import { businessRuleTask, decisionCapability } from './decision-table';
 import { deadlineFeatures, inspectDeadline, type TimerElement } from './deadline';
 import { prepareBpmnImport } from './bpmn-import';
 import { isSubProcess, scopedElements, visibleFields } from './scopes';
+import { scriptLanguages, scriptTask } from './script-task';
 import { parallelLoopType, parallelReviewFeatures } from './parallel-review';
 import { ServerClient, readProfile, type CapabilityReport } from './server';
 import './style.css';
 
-type Semantic = TimerElement & { $parent?: Semantic; triggeredByEvent?: boolean; isForCompensation?: boolean; ioSpecification?: Semantic; dataInputAssociations?: Array<{ sourceRef?: Semantic[] }>; dataOutputAssociations?: Array<{ targetRef?: Semantic }>; flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; conditionExpression?: unknown; expressionLanguage?: string; sourceRef?: Semantic; targetRef?: Semantic; loopCharacteristics?: TimerElement & { isSequential?: boolean; behavior?: string; loopCardinality?: unknown; completionCondition?: unknown; loopDataInputRef?: unknown; loopDataOutputRef?: unknown; inputDataItem?: unknown; outputDataItem?: unknown } };
+type Semantic = TimerElement & { scriptFormat?: string; $parent?: Semantic; triggeredByEvent?: boolean; isForCompensation?: boolean; ioSpecification?: Semantic; dataInputAssociations?: Array<{ sourceRef?: Semantic[] }>; dataOutputAssociations?: Array<{ targetRef?: Semantic }>; flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; conditionExpression?: unknown; expressionLanguage?: string; sourceRef?: Semantic; targetRef?: Semantic; loopCharacteristics?: TimerElement & { isSequential?: boolean; behavior?: string; loopCardinality?: unknown; completionCondition?: unknown; loopDataInputRef?: unknown; loopDataOutputRef?: unknown; inputDataItem?: unknown; outputDataItem?: unknown } };
 type DiagramElement = { id: string; businessObject: Semantic };
 type Finding = { id: string; message: string; selectable: boolean };
 
@@ -39,7 +40,7 @@ function checkScopeElement(element: Semantic, scope: Semantic): string | undefin
     if (!sourceRef || !targetRef || !members.includes(sourceRef) || !members.includes(targetRef))
       return 'A Sequence Flow must connect nodes in the same scope.';
   }
-  if (element.$type === 'bpmn:UserTask' || element.$type === 'bpmn:ServiceTask' || element.$type === businessRuleTask) {
+  if (element.$type === 'bpmn:UserTask' || element.$type === 'bpmn:ServiceTask' || element.$type === businessRuleTask || element.$type === scriptTask) {
     const fields = new Set(visibleFields(scope));
     if (element.dataInputAssociations?.some(({ sourceRef }) => sourceRef?.length !== 1 || !sourceRef[0] || !fields.has(sourceRef[0]))
         || element.dataOutputAssociations?.some(({ targetRef }) => !targetRef || !fields.has(targetRef)))
@@ -122,22 +123,30 @@ function App() {
           const elementId = element.id ?? '(no ID)';
           return message === undefined ? [] : [{ id: elementId, message, selectable: !!element.id && !!registry.get(element.id) }];
         }
+        const language = type === scriptTask ? scriptLanguages.find(({ format }) => element.scriptFormat === format) : undefined;
+        const requiredCapability = language?.capability ?? capability[type];
+        const scriptFinding = type === scriptTask && !language
+          ? element.scriptFormat
+            ? `Unsupported Script Task language ${element.scriptFormat}.`
+            : 'Choose a Script Task language.'
+          : undefined;
         const scopeFinding = checkScopeElement(element, scope);
         const eventWithDefinition = ['bpmn:StartEvent', 'bpmn:EndEvent'].includes(type) && (element.eventDefinitions?.length ?? 0) > 0;
         const loopType = element.loopCharacteristics?.$type;
         const multi = loopType === parallelLoopType ? element.loopCharacteristics : undefined;
-        const unsupportedLoop = loopType && (type === businessRuleTask || (loopType !== 'bpmn:StandardLoopCharacteristics'
+        const unsupportedLoop = loopType && (type === businessRuleTask || type === scriptTask || (loopType !== 'bpmn:StandardLoopCharacteristics'
           && (!multi || type !== 'bpmn:UserTask' || multi.isSequential || (multi.behavior ?? 'All') !== 'All'
             || multi.loopCardinality !== undefined || multi.completionCondition !== undefined
             || !multi.loopDataInputRef || !multi.loopDataOutputRef || !multi.inputDataItem || !multi.outputDataItem)));
-        const missing = [...new Set([capability[type], loopType === 'bpmn:StandardLoopCharacteristics' ? 'activity-loop' : undefined, ...(multi ? parallelReviewFeatures : []), element.conditionExpression ? 'expressions' : undefined, element.resources?.some(resource => resource.$type === 'bpmn:HumanPerformer') ? 'personal-assignment' : undefined])].filter((feature): feature is string => !!feature && !profile.current.features.has(feature));
-        if (!scopeFinding && capability[type] && !eventWithDefinition && !unsupportedLoop && missing.length === 0) return [];
+        const missing = [...new Set([requiredCapability, loopType === 'bpmn:StandardLoopCharacteristics' ? 'activity-loop' : undefined, ...(multi ? parallelReviewFeatures : []), element.conditionExpression ? 'expressions' : undefined, element.resources?.some(resource => resource.$type === 'bpmn:HumanPerformer') ? 'personal-assignment' : undefined])].filter((feature): feature is string => !!feature && !profile.current.features.has(feature));
+        if (!scopeFinding && !scriptFinding && requiredCapability && !eventWithDefinition && !unsupportedLoop && missing.length === 0) return [];
         const elementId = element.id ?? '(no ID)';
         let message = `Required capability unavailable: ${missing.join(', ')}.`;
-        if (!capability[type] || eventWithDefinition) message = `${type.replace('bpmn:', '')} is outside the supported profile.`;
+        if (!requiredCapability || eventWithDefinition) message = `${type.replace('bpmn:', '')} is outside the supported profile.`;
         else if (unsupportedLoop) message = loopType === 'bpmn:MultiInstanceLoopCharacteristics'
           ? 'Use a parallel Multi-Instance User Task with full completion and a fixed input collection.'
           : 'This loop type is outside the supported profile.';
+        if (scriptFinding) message = scriptFinding;
         if (scopeFinding) message = scopeFinding;
         return [{ id: elementId, message, selectable: !!element.id && !!registry.get(element.id) }];
       }));

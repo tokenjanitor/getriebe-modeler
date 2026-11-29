@@ -1,6 +1,7 @@
 import type { ModuleDeclaration } from 'didi';
 import { businessRuleTask, decisionCapability } from './decision-table';
 import { isSubProcess } from './scopes';
+import { canModelScripts, expressionScript, scriptTask } from './script-task';
 
 type Menu = Record<string, unknown>;
 type Creator = { start(event: Event, shape: unknown): void };
@@ -9,7 +10,7 @@ type Palette = { registerProvider(priority: number, provider: object): void };
 type ContextPad = { registerProvider(priority: number, provider: object): void };
 type Popup = { registerProvider(name: string, priority: number, provider: object): void };
 
-export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', 'parallel-multi-instance', 'embedded-subprocess', decisionCapability];
+export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', 'parallel-multi-instance', 'embedded-subprocess', decisionCapability, expressionScript.capability];
 export type Profile = { features: Set<string> };
 
 export function createProfileModule(profile: Profile): ModuleDeclaration {
@@ -27,9 +28,10 @@ class PaletteFilter {
         ['user-task', 'bpmn:UserTask', 'bpmn-icon-user-task', 'Create user task'],
         ['service-task', 'bpmn:ServiceTask', 'bpmn-icon-service-task', 'Create service task'],
         [decisionCapability, businessRuleTask, 'bpmn-icon-business-rule-task', 'Create business rule task'],
+        ['script-task', scriptTask, 'bpmn-icon-script-task', 'Create script task'],
         ['parallel-gateway', 'bpmn:ParallelGateway', 'bpmn-icon-gateway-parallel', 'Create parallel gateway'],
       ]) {
-        if (!profile.features.has(key === 'parallel-gateway' ? 'and' : key)) continue;
+        if (key === 'script-task' ? !canModelScripts(profile.features) : !profile.features.has(key === 'parallel-gateway' ? 'and' : key)) continue;
         const start = (event: Event) => this.create.start(event, this.factory.createShape({ type }));
         result[`create.${key}`] = { group: 'activity', className: icon, title, action: { click: start, dragstart: start } };
       }
@@ -48,10 +50,10 @@ class ReplaceFilter {
   static $inject = ['popupMenu'];
   constructor(menu: Popup) { menu.registerProvider('bpmn-replace', 500, this); }
   getPopupMenuEntries() {
-    const supported = new Set(['replace-with-user-task', 'replace-with-service-task', 'replace-with-rule-task', 'replace-with-exclusive-gateway', 'replace-with-parallel-gateway', 'replace-with-none-start', 'replace-with-none-end', 'replace-with-subprocess', 'replace-with-collapsed-subprocess', 'replace-with-expanded-subprocess']);
-    return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => { if (!supported.has(key)) return false; if (key.includes('subprocess')) return profile.features.has('embedded-subprocess'); if (key.includes('user-task')) return profile.features.has('user-task'); if (key === 'replace-with-rule-task') return profile.features.has(decisionCapability); if (key.includes('service-task')) return profile.features.has('service-task'); if (key.includes('exclusive-gateway')) return profile.features.has('xor'); if (key.includes('parallel-gateway')) return profile.features.has('and'); return profile.features.has('sequence'); }));
+    const supported = new Set(['replace-with-user-task', 'replace-with-service-task', 'replace-with-rule-task', 'replace-with-script-task', 'replace-with-exclusive-gateway', 'replace-with-parallel-gateway', 'replace-with-none-start', 'replace-with-none-end', 'replace-with-subprocess', 'replace-with-collapsed-subprocess', 'replace-with-expanded-subprocess']);
+    return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => { if (!supported.has(key)) return false; if (key.includes('subprocess')) return profile.features.has('embedded-subprocess'); if (key.includes('user-task')) return profile.features.has('user-task'); if (key === 'replace-with-rule-task') return profile.features.has(decisionCapability); if (key === 'replace-with-script-task') return canModelScripts(profile.features); if (key.includes('service-task')) return profile.features.has('service-task'); if (key.includes('exclusive-gateway')) return profile.features.has('xor'); if (key.includes('parallel-gateway')) return profile.features.has('and'); return profile.features.has('sequence'); }));
   }
-  getPopupMenuHeaderEntries(element: { businessObject?: { $type: string } }) { return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => !isSubProcess(element.businessObject) && element.businessObject?.$type !== businessRuleTask && key === 'toggle-loop' && profile.features.has('activity-loop'))); }
+  getPopupMenuHeaderEntries(element: { businessObject?: { $type: string } }) { return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => !isSubProcess(element.businessObject) && element.businessObject?.$type !== businessRuleTask && element.businessObject?.$type !== scriptTask && key === 'toggle-loop' && profile.features.has('activity-loop'))); }
 }
 class DeadlinePropertiesFilter {
   static $inject = ['propertiesPanel'];

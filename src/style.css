@@ -39,6 +39,7 @@ button { font: inherit; cursor: pointer; }
 .domain .default-path { display: flex; align-items: center; gap: .4rem; }
 .domain .default-path input { width: auto; margin: 0; }
 .domain textarea { display: block; width: 100%; min-height: 4rem; margin-top: .25rem; padding: .4rem; font: inherit; resize: vertical; }
+.domain .script-source { min-height: 6rem; font-family: ui-monospace, monospace; }
 
 .workspace:has(.decision-dialog[open]) .editor > .canvas { visibility: hidden; }
 .decision-dialog { width: min(72rem, calc(100vw - 2rem)); height: min(42rem, calc(100dvh - 2rem)); padding: 0; border: 1px solid #a1bbc0; border-radius: .35rem; color: #21323a; background: #fff; }
