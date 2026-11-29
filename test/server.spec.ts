@@ -125,7 +125,7 @@ test('falls back to the last known profile when the connected server becomes unr
 });
 
 const examplesDirectory = process.env.GETRIEBE_DEADLINE_EXAMPLES;
-const worklistOrigin = process.env.GETRIEBE_WORKLIST_ORIGIN;
+const worklistUrl = process.env.GETRIEBE_WORKLIST_ORIGIN;
 const clockFile = process.env.GETRIEBE_TEST_CLOCK_FILE;
 const parallelExample = process.env.GETRIEBE_PARALLEL_EXAMPLE;
 
@@ -152,7 +152,7 @@ async function signInToWorklist(page: Page, origin: string, username: string) {
 }
 
 test('runs the exported deadline examples from Modeler through the Worklist', async ({ page, browser }) => {
-  test.skip(!examplesDirectory || !worklistOrigin || !clockFile, 'Requires the deadline fixtures, Worklist origin and an isolated controllable server clock');
+  test.skip(!examplesDirectory || !worklistUrl || !clockFile, 'Requires the deadline fixtures, Worklist origin and an isolated controllable server clock');
   const startTime = 1_800_000_000_000;
   await setTime(clockFile!, startTime);
   await page.goto('/');
@@ -196,9 +196,9 @@ test('runs the exported deadline examples from Modeler through the Worklist', as
   const senior = await browser.newPage();
   try {
     await Promise.all([
-      signInToWorklist(requester, worklistOrigin!, 'requester'),
-      signInToWorklist(reviewer, worklistOrigin!, 'reviewer'),
-      signInToWorklist(senior, worklistOrigin!, 'senior-reviewer'),
+      signInToWorklist(requester, worklistUrl!, 'requester'),
+      signInToWorklist(reviewer, worklistUrl!, 'reviewer'),
+      signInToWorklist(senior, worklistUrl!, 'senior-reviewer'),
     ]);
     const ids: string[] = [];
     for (const { modelId, versionId } of models) {
@@ -215,9 +215,9 @@ test('runs the exported deadline examples from Modeler through the Worklist', as
     await expect(demo.locator('time')).toHaveAttribute('datetime', new Date(startTime + 60_000).toISOString());
     await normal.getByRole('button', { name: 'Claim' }).click();
     await expect(normal.getByRole('button', { name: 'Release' })).toBeVisible();
-    const read = await reviewer.request.get(`${worklistOrigin}/api/v1/worklist?instanceId=${normalId}`);
+    const read = await reviewer.request.get(`${new URL(worklistUrl!).origin}/api/v1/worklist?instanceId=${normalId}`);
     const { items: [normalTask] } = await read.json() as { items: [{ id: string }] };
-    const detail = await reviewer.request.get(`${worklistOrigin}/api/v1/tasks/${normalTask.id}`);
+    const detail = await reviewer.request.get(`${new URL(worklistUrl!).origin}/api/v1/tasks/${normalTask.id}`);
     const { currentAttempt } = await detail.json() as { currentAttempt: { id: string } };
     expect((await post(reviewer, `/tasks/${normalTask.id}/complete`, { attemptId: currentAttempt.id, result: { approved: true } })).status()).toBe(200);
     await reviewerList.getByRole('button', { name: 'Refresh' }).click();
@@ -226,7 +226,7 @@ test('runs the exported deadline examples from Modeler through the Worklist', as
     await expect(demo.getByRole('button', { name: 'Release' })).toBeVisible();
     await setTime(clockFile!, startTime + 60_000);
     await expect.poll(async () => {
-      const response = await senior.request.get(`${worklistOrigin}/api/v1/worklist?instanceId=${demoId}`);
+      const response = await senior.request.get(`${new URL(worklistUrl!).origin}/api/v1/worklist?instanceId=${demoId}`);
       return (await response.json() as { items: { bpmnElementId: string }[] }).items.map(({ bpmnElementId }) => bpmnElementId);
     }, { timeout: 8_000 }).toEqual(['seniorReview']);
     await demo.getByRole('button', { name: 'Release' }).click();
@@ -240,7 +240,7 @@ test('runs the exported deadline examples from Modeler through the Worklist', as
 });
 
 test('runs an exported order with parallel reviews, a reminder and a scope deadline', async ({ page, browser }, info) => {
-  test.skip(!parallelExample || !worklistOrigin || !clockFile, 'Requires the combined model, Worklist origin and controllable server clock');
+  test.skip(!parallelExample || !worklistUrl || !clockFile, 'Requires the combined model, Worklist origin and controllable server clock');
   const now = 1_820_000_000_000;
   await setTime(clockFile!, now);
   await page.goto('/');
@@ -299,7 +299,7 @@ test('runs an exported order with parallel reviews, a reminder and a scope deadl
   const pages = await Promise.all(Array.from({ length: 6 }, () => browser.newPage()));
   const [requester, budget, purchasing, compliance, confirmer, senior] = pages as [Page, Page, Page, Page, Page, Page];
   async function get(actor: Page, path: string) {
-    return actor.request.get(`${worklistOrigin}/api/v1${path}`);
+    return actor.request.get(`${new URL(worklistUrl!).origin}/api/v1${path}`);
   }
   async function details(id: string) {
     const reply = await get(requester, `/instances/${id}`);
@@ -344,7 +344,7 @@ test('runs an exported order with parallel reviews, a reminder and a scope deadl
   }
 
   try {
-    await Promise.all(pages.map((actor, index) => signInToWorklist(actor, worklistOrigin!, ['requester', 'budget', 'einkauf', 'compliance', 'reviewer', 'senior-reviewer'][index]!)));
+    await Promise.all(pages.map((actor, index) => signInToWorklist(actor, worklistUrl!, ['requester', 'budget', 'einkauf', 'compliance', 'reviewer', 'senior-reviewer'][index]!)));
     const two = await start();
     expect((await details(two)).decisionHistory.map(({ ruleId }) => ruleId)).toEqual(['standardReviews']);
     await perform(purchasing, two, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: true });

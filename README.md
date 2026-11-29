@@ -97,7 +97,7 @@ that observed limitation.
 
 The deadline browser case in `npm run test:integration` also requires
 `GETRIEBE_DEADLINE_EXAMPLES` (the directory with the two server BPMN
-examples), `GETRIEBE_WORKLIST_ORIGIN` (the Worklist embedding lab proxying
+examples), `GETRIEBE_WORKLIST_ORIGIN` (the URL of the Worklist embedding lab from `getriebe-ts`, proxying
 the same server), and `GETRIEBE_TEST_CLOCK_FILE` (the disposable clock file
 used by the deadline test server). Use a fresh test-server database.
 For the combined parallel-review and deadline case, set
