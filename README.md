@@ -1,6 +1,14 @@
 # Getriebe Modeler
 
-An experimental BPMN modeler for Getriebe. This project is an investigation and does not offer a compatibility guarantee.
+This is the BPMN editor for Getriebe, my open-source research testbed for
+formal verification of workflow software and business processes.
+
+Interfaces and Getriebe-specific BPMN extensions may change between releases.
+Getriebe makes no compatibility guarantees.
+
+The Modeler displays structural and behavioral findings from the connected
+Getriebe server, including the assumptions and limits of the checks and
+which results remain undecided.
 
 Requires Node.js 24 and npm. Run `npm ci`, then use the scripts below.
 For local modeling, run `npm run dev` and open the address printed by Vite.
