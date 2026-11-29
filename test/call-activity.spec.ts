@@ -310,3 +310,132 @@ async function deployCurrent(page: Page) {
   await expect(page.getByRole('heading', { name: 'Validation: deployable' })).toBeVisible();
   return await response.json() as { versionId: string; modelId: string };
 }
+
+async function openErrorProperties(page: Page) {
+  const reference = page.getByLabel('Global error reference');
+  if (!await reference.isVisible())
+    await page.locator('[data-group-id="group-error"]').getByRole('button', { name: 'Toggle section' }).click();
+  return reference;
+}
+
+async function setErrorCode(page: Page) {
+  await (await openErrorProperties(page)).selectOption('create-new');
+  const code = page.getByLabel('Code', { exact: true });
+  await code.fill('REVIEW_NOT_AVAILABLE');
+  await code.blur();
+  await expect(page.getByLabel('Profile findings')).not.toContainText('Enter an explicit, nonempty error code');
+}
+
+async function inspectErrorDefinition(page: Page, xml: string, eventType: string) {
+  return page.evaluate(({ xml, bpmn, eventType }) => {
+    const document = new DOMParser().parseFromString(xml, 'application/xml');
+    const events = [...document.getElementsByTagNameNS(bpmn, eventType)];
+    const event = events.find(event => event.getElementsByTagNameNS(bpmn, 'errorEventDefinition').length > 0);
+    const definition = event?.getElementsByTagNameNS(bpmn, 'errorEventDefinition')[0];
+    const reference = definition?.getAttribute('errorRef');
+    const local = [...document.getElementsByTagNameNS(bpmn, 'error')].find(error => error.getAttribute('id') === reference);
+    return { id: event?.getAttribute('id'), reference, code: local?.getAttribute('errorCode'), attachedTo: event?.getAttribute('attachedToRef') };
+  }, { xml, bpmn, eventType });
+}
+
+test('edits native BPMN Errors offline and runs the reconnected export', async ({ page, browser }, info) => {
+  test.setTimeout(60000);
+  await page.goto(process.env.GETRIEBE_COMPOSE_MODELER_URL ?? '/');
+  const targetDraft = await readFile('test/fixtures/call-target.bpmn', 'utf8');
+  const diagram = (await readFile('test/fixtures/call-draft.bpmn', 'utf8')).split('  <bpmndi:BPMNDiagram')[1]!.split('</bpmn:definitions>')[0]!;
+  const targetXml = targetDraft
+    .replace('  xmlns:xsd=', '  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:xsd=')
+    .replace('</bpmn:definitions>', `  <bpmndi:BPMNDiagram${diagram.replace('bpmnElement="Request"', 'bpmnElement="Review"').replaceAll('ReviewHere', 'ReviewAmount')}</bpmn:definitions>`);
+  await open(page, targetXml, 'error-target');
+  await page.locator('.djs-shape[data-element-id="End"]').click();
+  await page.locator('[data-action="replace"]').click();
+  await page.locator('[data-id="replace-with-error-end"]').click();
+  await setErrorCode(page);
+  const throwXml = await exportDiagram(page);
+  const thrown = await inspectErrorDefinition(page, throwXml, 'endEvent');
+  expect(thrown).toMatchObject({ id: expect.any(String), reference: expect.any(String), code: 'REVIEW_NOT_AVAILABLE' });
+  await open(page, throwXml, 'reopened-throw');
+  await page.locator(`.djs-shape[data-element-id="${thrown.id}"]`).click();
+  await expect(await openErrorProperties(page)).toHaveValue(thrown.reference!);
+  await expect(page.getByLabel('Code', { exact: true })).toHaveValue('REVIEW_NOT_AVAILABLE');
+
+  await addCall(page, 'error-request');
+  await configureOffline(page);
+  const base = await exportDiagram(page);
+  await page.getByRole('button', { name: 'Add error boundary event', exact: true }).click();
+  await setErrorCode(page);
+  const boundaryExport = await exportDiagram(page);
+  const caught = await inspectErrorDefinition(page, boundaryExport, 'boundaryEvent');
+  expect(caught).toMatchObject({ id: expect.any(String), reference: expect.any(String), code: 'REVIEW_NOT_AVAILABLE', attachedTo: expect.any(String) });
+  expect(caught.reference).not.toBe(thrown.reference);
+  await open(page, boundaryExport, 'reopened-catch');
+  await page.locator(`.djs-shape[data-element-id="${caught.id}"]`).click();
+  await expect(await openErrorProperties(page)).toHaveValue(caught.reference!);
+  await expect(page.getByLabel('Code', { exact: true })).toHaveValue('REVIEW_NOT_AVAILABLE');
+  const diagramXml = await exportDiagram(page);
+  expect(await inspectErrorDefinition(page, diagramXml, 'boundaryEvent')).toEqual(caught);
+  await page.locator('.djs-context-pad.open [data-action="append.end-event"]').click();
+  await expect(page.getByLabel('Profile findings')).not.toContainText('Connect one outgoing error path');
+  const catchXml = await exportDiagram(page);
+  await writeFile(info.outputPath('error-target.bpmn'), throwXml);
+  await writeFile(info.outputPath('error-caller.bpmn'), catchXml);
+
+  if (process.env.GETRIEBE_INTEGRATION !== '1') return;
+  const origin = new URL(page.url()).origin;
+  await page.getByLabel('Username').fill('admin');
+  await page.getByLabel('Password').fill('admin');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText(/^Connected to/)).toBeVisible();
+
+  const admin = page.request;
+  const deploy = async (xml: string) => {
+    const result = await post(admin, origin, '/deployments', xml);
+    expect(result.status(), await result.text()).toBe(201);
+    return result.json() as Promise<{ modelId: string; versionId: string }>;
+  };
+  const targetVersion = await deploy(throwXml);
+  const validation = await post(admin, origin, '/model-validations', catchXml);
+  expect(await validation.json()).toMatchObject({ deployable: true });
+  const callerVersion = await deploy(catchXml);
+  await open(page, base.replace('error-request', 'error-request-online'), 'error-request-online');
+  await page.locator(`.djs-shape[data-element-id="${caught.attachedTo}"]`).click();
+  await page.getByRole('button', { name: 'Add error boundary event', exact: true }).click();
+  await setErrorCode(page);
+  await page.locator('.djs-context-pad.open [data-action="append.end-event"]').click();
+  const onlineXml = await exportDiagram(page);
+  const onlineCatch = await inspectErrorDefinition(page, onlineXml, 'boundaryEvent');
+  expect(onlineCatch.code).toBe('REVIEW_NOT_AVAILABLE');
+  const onlineVersion = await deploy(onlineXml);
+  const rejected = await post(admin, origin, '/model-validations',
+    catchXml.replace('<bpmn:boundaryEvent ', '<bpmn:boundaryEvent cancelActivity="false" ').replace(' cancelActivity="true"', ''));
+  expect(await rejected.json()).toMatchObject({
+    deployable: false,
+    diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'unsupported-error-event', elementId: caught.id })]),
+  });
+
+  const reviewer = await browser.newContext();
+  try {
+    expect((await post(reviewer.request, origin, '/login', { username: 'reviewer', password: 'reviewer' })).ok()).toBeTruthy();
+    for (const model of [callerVersion, onlineVersion]) {
+    const start = await post(admin, origin, `/models/${model.modelId}/instances`, { versionId: model.versionId, data: { requestAmount: '10' } });
+    expect(start.status(), await start.text()).toBe(201);
+    const { id } = await start.json() as { id: string };
+    const worklist = await reviewer.request.get(`${origin}/api/v1/worklist?instanceId=${id}`);
+    const { items } = await worklist.json() as { items: { id: string; versionId: string }[] };
+    expect(items).toHaveLength(1);
+    const item = items[0]!;
+    expect(item.versionId).toBe(targetVersion.versionId);
+    const claim = await post(reviewer.request, origin, `/tasks/${item.id}/claim`);
+    const { currentAttempt } = await claim.json() as { currentAttempt: { id: string } };
+    const complete = await post(reviewer.request, origin, `/tasks/${item.id}/complete`, { attemptId: currentAttempt.id, result: { approved: true } });
+    expect(complete.ok(), await complete.text()).toBeTruthy();
+    const detail = await admin.get(`${origin}/api/v1/instances/${id}`);
+    expect(await detail.json()).toMatchObject({
+      status: 'completed', data: { requestAmount: '10' },
+      modeledErrors: [expect.objectContaining({ errorCode: 'REVIEW_NOT_AVAILABLE' })],
+    });
+    }
+  } finally {
+    await reviewer.close();
+  }
+});

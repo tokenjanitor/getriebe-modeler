@@ -80,7 +80,7 @@ export function inspectTimer(
       return 'Attach the timer to a User Task, embedded Sub-Process or Call Activity in the same scope.';
     if (host.loopCharacteristics?.$type === 'bpmn:MultiInstanceLoopCharacteristics') return 'A Boundary Timer cannot attach to a parallel Multi-Instance User Task.';
     if (host.loopCharacteristics !== undefined) return 'A timed activity cannot have Standard Loop Characteristics.';
-    if (nodes.some(node => node !== element && node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === host))
+    if (nodes.some(node => node !== element && timerDefinition(node) && node.attachedToRef === host))
       return 'An activity supports only one deadline.';
   }
   if (definition === undefined) return 'Use an Intermediate Timer Catch Event.';

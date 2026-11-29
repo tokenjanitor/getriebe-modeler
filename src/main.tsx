@@ -14,6 +14,7 @@ import { expressionLanguage, getriebeExtension } from './extension';
 import { Connection } from './connection';
 import { businessRuleTask, decisionCapability } from './decision-table';
 import { inspectTimer, isTerminateEnd, terminateCapability, timerFeatures, type TimerElement } from './deadline';
+import { errorDefinition, errorFeatures, inspectErrorEvent, type ErrorElement } from './error-event';
 import { prepareBpmnImport } from './bpmn-import';
 import { isSubProcess, scopedElements, visibleFields } from './scopes';
 import { scriptLanguages, scriptTask } from './script-task';
@@ -21,7 +22,7 @@ import { parallelLoopType, parallelReviewFeatures } from './parallel-review';
 import { ServerClient, readProfile, type CapabilityReport, type ConnectedRegistry } from './server';
 import './style.css';
 
-type Semantic = TimerElement & { scriptFormat?: string; $parent?: Semantic; triggeredByEvent?: boolean; isForCompensation?: boolean; ioSpecification?: Semantic; dataInputAssociations?: Array<{ sourceRef?: Semantic[]; targetRef?: Semantic }>; dataOutputAssociations?: Array<{ sourceRef?: Semantic[]; targetRef?: Semantic }>; calledElement?: string; $attrs?: Record<string, string>; imports?: Array<{ namespace?: string; importType?: string; location?: string }>; dataInputs?: Semantic[]; dataOutputs?: Semantic[]; inputSets?: Array<{ dataInputRefs?: Semantic[] }>; outputSets?: Array<{ dataOutputRefs?: Semantic[] }>; structureRef?: string; isCollection?: boolean; itemSubjectRef?: Semantic; name?: string; flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; conditionExpression?: unknown; expressionLanguage?: string; sourceRef?: Semantic; targetRef?: Semantic; loopCharacteristics?: TimerElement & { isSequential?: boolean; behavior?: string; loopCardinality?: unknown; completionCondition?: unknown; loopDataInputRef?: unknown; loopDataOutputRef?: unknown; inputDataItem?: unknown; outputDataItem?: unknown } };
+type Semantic = ErrorElement & { scriptFormat?: string; $parent?: Semantic; triggeredByEvent?: boolean; isForCompensation?: boolean; ioSpecification?: Semantic; dataInputAssociations?: Array<{ sourceRef?: Semantic[]; targetRef?: Semantic }>; dataOutputAssociations?: Array<{ sourceRef?: Semantic[]; targetRef?: Semantic }>; calledElement?: string; $attrs?: Record<string, string>; imports?: Array<{ namespace?: string; importType?: string; location?: string }>; dataInputs?: Semantic[]; dataOutputs?: Semantic[]; inputSets?: Array<{ dataInputRefs?: Semantic[] }>; outputSets?: Array<{ dataOutputRefs?: Semantic[] }>; structureRef?: string; isCollection?: boolean; itemSubjectRef?: Semantic; name?: string; flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; conditionExpression?: unknown; expressionLanguage?: string; sourceRef?: Semantic; targetRef?: Semantic; loopCharacteristics?: TimerElement & { isSequential?: boolean; behavior?: string; loopCardinality?: unknown; completionCondition?: unknown; loopDataInputRef?: unknown; loopDataOutputRef?: unknown; inputDataItem?: unknown; outputDataItem?: unknown } };
 type DiagramElement = { id: string; businessObject: Semantic };
 type Finding = { id: string; message: string; selectable: boolean };
 
@@ -37,8 +38,8 @@ function checkScopeElement(element: Semantic, scope: Semantic, definitions: Sema
       return 'Sub-Process I/O, loop characteristics and resource assignments are outside the supported profile.';
     const nodes = element.flowElements ?? [];
     if (nodes.filter(node => node.$type === 'bpmn:StartEvent' && !node.eventDefinitions?.length).length !== 1
-        || !nodes.some(node => (node.$type === 'bpmn:EndEvent' && !node.eventDefinitions?.length) || isTerminateEnd(node)))
-      return 'A Sub-Process needs one None Start Event and at least one None or Terminate End Event.';
+        || !nodes.some(node => (node.$type === 'bpmn:EndEvent' && (!node.eventDefinitions?.length || errorDefinition(node))) || isTerminateEnd(node)))
+      return 'A Sub-Process needs one None Start Event and at least one None, Error or Terminate End Event.';
   }
   if (element.$type === 'bpmn:SequenceFlow') {
     const { sourceRef, targetRef } = element;
@@ -140,6 +141,12 @@ function App() {
       const nodes = (definitions?.rootElements ?? []).filter(element => element.$type === 'bpmn:Process').flatMap(process => [...scopedElements(process)]);
       setFindings(nodes.flatMap(({ element, scope }) => {
         const type = element.$type;
+        if (errorDefinition(element)) {
+          const missing = errorFeatures(element).filter(feature => !profile.current.features.has(feature));
+          const message = missing.length ? `Required capability unavailable: ${missing.join(', ')}.` : inspectErrorEvent(element, scope.flowElements ?? [], definitions?.rootElements ?? []);
+          const elementId = element.id ?? '(no ID)';
+          return message === undefined ? [] : [{ id: elementId, message, selectable: !!element.id && !!registry.get(element.id) }];
+        }
         if (type === 'bpmn:BoundaryEvent' || type === 'bpmn:IntermediateCatchEvent') {
           const missing = timerFeatures(element).filter(feature => !profile.current.features.has(feature));
           const message = missing.length ? `Required capability unavailable: ${missing.join(', ')}.` : inspectTimer(element, scope.flowElements ?? [], definitions?.expressionLanguage);

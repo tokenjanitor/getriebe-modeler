@@ -2,6 +2,7 @@ import type { ModuleDeclaration } from 'didi';
 import { callActivity, callCapability } from './call-reference';
 import { businessRuleTask, decisionCapability } from './decision-table';
 import { intermediateTimerCapability, scopeDeadlineCapability, terminateCapability } from './deadline';
+import { errorCapability } from './error-event';
 import { isSubProcess } from './scopes';
 import { canModelScripts, expressionScript, scriptTask } from './script-task';
 
@@ -12,7 +13,7 @@ type Palette = { registerProvider(priority: number, provider: object): void };
 type ContextPad = { registerProvider(priority: number, provider: object): void };
 type Popup = { registerProvider(name: string, priority: number, provider: object): void };
 
-export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', intermediateTimerCapability, scopeDeadlineCapability, terminateCapability, 'parallel-multi-instance', 'embedded-subprocess', callCapability, decisionCapability, expressionScript.capability];
+export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', intermediateTimerCapability, scopeDeadlineCapability, terminateCapability, 'parallel-multi-instance', 'embedded-subprocess', callCapability, errorCapability, decisionCapability, expressionScript.capability];
 export type Profile = { features: Set<string> };
 
 export function createProfileModule(profile: Profile): ModuleDeclaration {
@@ -67,6 +68,7 @@ class ReplaceFilter {
       if (key === 'replace-with-timer-intermediate-catch')
         return profile.features.has(intermediateTimerCapability) && profile.features.has('expressions');
       if (key === 'replace-with-call-activity') return profile.features.has(callCapability);
+      if (key === 'replace-with-error-end') return profile.features.has(errorCapability);
       if (key === 'replace-with-terminate-end')
         return profile.features.has(terminateCapability) && isSubProcess(element.businessObject?.$parent);
       if (!supported.has(key)) return false; if (key.includes('subprocess')) return profile.features.has('embedded-subprocess'); if (key.includes('user-task')) return profile.features.has('user-task'); if (key === 'replace-with-rule-task') return profile.features.has(decisionCapability); if (key === 'replace-with-script-task') return canModelScripts(profile.features); if (key.includes('service-task')) return profile.features.has('service-task'); if (key.includes('exclusive-gateway')) return profile.features.has('xor'); if (key.includes('parallel-gateway')) return profile.features.has('and'); return profile.features.has('sequence'); }));

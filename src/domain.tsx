@@ -6,6 +6,7 @@ import { fieldTypes, itemKind, xsdNamespace } from './item-types';
 import type { ConnectedRegistry } from './server';
 import { deadlineFeatures, durationText, initialDuration, invalidDuration, timerDefinition, timerFeatures, type TimerElement, validDuration } from './deadline';
 import { businessRuleTask, decisionCapability, decisionExtensionType, decisionTemplate, DecisionTableDialog } from './decision-table';
+import { errorCapability, errorDefinitionType } from './error-event';
 import { expressionLanguage } from './extension';
 import { enclosingScope, isSubProcess, localFields, scopedElements, visibleFields } from './scopes';
 import { scriptLanguages, scriptTask } from './script-task';
@@ -90,7 +91,7 @@ export function DomainPanel({ modeler, features, connectedRegistry }: { modeler:
   const timer = selectedTimer?.businessObject.eventDefinitions?.[0];
   const deadlineTarget = selectedCall ?? (current && isSubProcess(current.businessObject) ? current : userTask);
   const deadlineScope = enclosingScope(deadlineTarget?.businessObject.$parent);
-  const attached = deadlineTarget && deadlineScope?.flowElements?.find(node => node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === deadlineTarget.businessObject);
+  const attached = deadlineTarget && deadlineScope?.flowElements?.find(node => timerDefinition(node) && node.attachedToRef === deadlineTarget.businessObject);
   const canAddDeadline = deadlineFeatures(deadlineTarget?.businessObject).every(feature => features.has(feature));
   const canEditTimer = selectedTimer && timerFeatures(selectedTimer.businessObject).every(feature => features.has(feature));
   const boundaryTimer = selectedTimer?.businessObject.$type === 'bpmn:BoundaryEvent';
@@ -103,6 +104,13 @@ export function DomainPanel({ modeler, features, connectedRegistry }: { modeler:
     definition.timeDuration = makeDuration(initialDuration, definition);
     event.eventDefinitions = [definition];
     const point = { x: Math.round(taskShape.x + taskShape.width * 0.7), y: taskShape.y + taskShape.height };
+    const shape = modeling.createShape({ type: 'bpmn:BoundaryEvent', businessObject: event }, point, taskShape, { attach: true });
+    selectionTool.select(shape);
+  }
+  function addErrorBoundary(taskShape: Shape) {
+    const event = bpmnFactory.create('bpmn:BoundaryEvent', { cancelActivity: true });
+    event.eventDefinitions = [parent(factory.create(errorDefinitionType), event)];
+    const point = { x: Math.round(taskShape.x + taskShape.width * 0.3), y: taskShape.y + taskShape.height };
     const shape = modeling.createShape({ type: 'bpmn:BoundaryEvent', businessObject: event }, point, taskShape, { attach: true });
     selectionTool.select(shape);
   }
@@ -458,6 +466,7 @@ export function DomainPanel({ modeler, features, connectedRegistry }: { modeler:
       onSave={saveCall}
     />}
     {userTask && canEditParallel && <ParallelReviewForm key={JSON.stringify([userTask.id, parallel])} initial={parallel} inputs={fieldsOf('string-list')} outputs={fieldsOf('boolean-list')} roles={roles.flatMap(role => role.id ? [role.id] : [])} onSave={saveParallelReview} />}
+    {selectedCall && features.has(callCapability) && features.has(errorCapability) && <button type="button" onClick={() => addErrorBoundary(selectedCall as Shape)}>Add error boundary event</button>}
     {deadlineTarget && canAddDeadline && !isParallelReview && <details open>
       <summary>Deadline</summary>
       {attached?.id ? <button type="button" onClick={() => {
