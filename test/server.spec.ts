@@ -239,7 +239,7 @@ test('runs the exported deadline examples from Modeler through the Worklist', as
   }
 });
 
-test('runs an exported order with parallel reviews and a separate deadline', async ({ page, browser }, info) => {
+test('runs an exported order with parallel reviews, a reminder and a scope deadline', async ({ page, browser }, info) => {
   test.skip(!parallelExample || !worklistOrigin || !clockFile, 'Requires the combined model, Worklist origin and controllable server clock');
   const now = 1_820_000_000_000;
   await setTime(clockFile!, now);
@@ -266,7 +266,7 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
   await expect(page.getByText('Local fields (Review round)')).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Role 3' })).toHaveValue('compliance-reviewer');
   await expect(page.getByRole('button', { name: 'Add deadline' })).toHaveCount(0);
-  await page.locator('.djs-shape[data-element-id="confirmOrder"]').click();
+  await page.locator('.djs-shape[data-element-id="confirmationScope"] .djs-hit').first().dispatchEvent('click', { button: 0, bubbles: true });
   await page.getByRole('button', { name: 'Edit deadline' }).click();
   await expect(page.getByLabel('Duration', { exact: true })).toHaveValue('PT1M');
   const table = await openDecision(page);
@@ -281,6 +281,9 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
   expect(xml).toContain('scriptFormat="application/vnd.getriebe.expression-v1"');
   expect(xml).toContain('<bpmn:script>all(reviewVotes)</bpmn:script>');
   expect(xml).toContain('<getriebe:decisionTable>');
+  expect(xml).toContain('attachedToRef="confirmationScope"');
+  expect(xml).toContain('<bpmn:intermediateCatchEvent id="confirmationReminder"');
+  expect(xml).toMatch(/<bpmn:terminateEventDefinition\s*\/>/u);
   const exportFile = info.outputPath('combined-order-export.bpmn');
   await writeFile(exportFile, xml);
   if (process.env.GETRIEBE_PARALLEL_EXPORT) await writeFile(process.env.GETRIEBE_PARALLEL_EXPORT, xml);
@@ -306,7 +309,8 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
       versionId: string;
       data: { reviewKinds?: string[]; reviewVotes?: boolean[]; amount: string; approved?: boolean };
       decisionHistory: { ruleId: string; executionId: string; scopePath?: { id: string }[] }[];
-      userTasks: { id: string; bpmnElementId: string; scopePath?: { id: string; bpmnElementId: string }[]; multiInstance?: { roundId: string; item: string; index: number } }[];
+      userTasks: { id: string; bpmnElementId: string; dueAt?: string; scopePath?: { id: string; bpmnElementId: string }[]; multiInstance?: { roundId: string; item: string; index: number } }[];
+      serviceTasks: { bpmnElementId: string; state: string; scopePath?: { id: string; bpmnElementId: string }[] }[];
     };
   }
   function reviewKinds(tasks: Awaited<ReturnType<typeof details>>['userTasks']) {
@@ -355,6 +359,23 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
     await perform(confirmer, two, 'confirmOrder', 'confirmOrder', {});
     expect((await details(two)).status).toBe('completed');
 
+    const reminded = await start();
+    await perform(budget, reminded, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
+    await perform(purchasing, reminded, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: true });
+    const waitingConfirmation = (await details(reminded)).userTasks[0];
+    expect(waitingConfirmation?.dueAt).toBe(new Date(now + 60_000).toISOString());
+    expect(waitingConfirmation?.scopePath?.map(({ bpmnElementId }) => bpmnElementId)).toEqual(['confirmationScope']);
+    await setTime(clockFile!, now + 29_999);
+    expect((await details(reminded)).serviceTasks).toEqual([]);
+    await setTime(clockFile!, now + 30_000);
+    await expect.poll(async () => (await details(reminded)).serviceTasks.map(({ bpmnElementId, state }) => ({ bpmnElementId, state }))).toEqual([
+      { bpmnElementId: 'sendConfirmationReminder', state: 'completed' },
+    ]);
+    expect((await details(reminded)).userTasks).toEqual([waitingConfirmation]);
+    expect((await details(two)).serviceTasks).toEqual([]);
+    await perform(confirmer, reminded, 'confirmOrder', 'confirmOrder', {});
+    expect((await details(reminded)).status).toBe('completed');
+
     const revisedOrder = await start();
     const initial = await details(revisedOrder);
     expect(initial.versionId).toBe(versionId);
@@ -393,8 +414,21 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
     await expect.poll(async () => (await details(revisedOrder)).userTasks.map(task => task.bpmnElementId)).toEqual(['confirmOrder']);
     expect((await details(revisedOrder)).data.approved).toBe(true);
     expect((await details(revisedOrder)).data.reviewVotes).toBeUndefined();
-    await setTime(clockFile!, now + 60_000);
+    const originalConfirmation = (await details(revisedOrder)).userTasks[0];
+    expect(originalConfirmation?.dueAt).toBe(new Date(now + 90_000).toISOString());
+    const claimed = await post(confirmer, `/tasks/${originalConfirmation!.id}/claim`, undefined);
+    expect(claimed.status(), await claimed.text()).toBe(200);
+    await setTime(clockFile!, now + 90_000);
     await expect.poll(async () => (await details(revisedOrder)).userTasks.map(task => task.bpmnElementId)).toEqual(['seniorSignoff']);
+    const escalated = await details(revisedOrder);
+    expect(escalated.serviceTasks).toEqual([]);
+    expect(escalated.userTasks[0]?.dueAt).toBeUndefined();
+    expect(escalated.userTasks[0]?.scopePath).toBeUndefined();
+    const history = await get(confirmer, `/tasks/${originalConfirmation!.id}/history`);
+    expect(history.status(), await history.text()).toBe(200);
+    expect(await history.json()).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ event: 'withdrawn', boundaryEventId: 'confirmationDeadline' })]),
+    });
     await perform(senior, revisedOrder, 'seniorSignoff', 'seniorSignoff', {});
     const done = await details(revisedOrder);
     expect(done.status).toBe('completed');
