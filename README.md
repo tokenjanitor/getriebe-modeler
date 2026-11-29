@@ -92,7 +92,7 @@ used by the deadline test server). Use a fresh test-server database.
 For the combined parallel-review and deadline case, set
 `GETRIEBE_PARALLEL_EXAMPLE` to the server distribution's
 `apps/server/examples/order-approval-with-reviews-and-deadline.bpmn`.
-Use the same Worklist origin and clock settings. Filter to this case with
+Use the same Worklist origin and clock settings. The run exports and reopens the DMN-backed model before 9,500 and 10,000 review rounds. Filter to this case with
 `npm run test:integration -- --grep 'runs an exported order with parallel reviews'`.
 
 The modeler and API must be served from the same origin. Enter the API path

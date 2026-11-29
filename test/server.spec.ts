@@ -269,11 +269,16 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
   await page.locator('.djs-shape[data-element-id="confirmOrder"]').click();
   await page.getByRole('button', { name: 'Edit deadline' }).click();
   await expect(page.getByLabel('Duration', { exact: true })).toHaveValue('PT1M');
+  const table = await openDecision(page);
+  await expect(table.locator('tbody td.input-cell').first()).toContainText('< 10000');
+  await expect(table.locator('tbody td.input-cell').last()).toContainText('>= 10000');
+  await table.getByRole('button', { name: 'Cancel' }).click();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export BPMN' }).click();
   const xml = await readFile((await (await download).path())!, 'utf8');
   expect(xml).toContain('subProcess id="reviewRound"');
   expect(xml).toContain('getriebe:handler="all-reviews-approved"');
+  expect(xml).toContain('<getriebe:decisionTable>');
   const exportFile = info.outputPath('combined-order-export.bpmn');
   await writeFile(exportFile, xml);
   if (process.env.GETRIEBE_PARALLEL_EXPORT) await writeFile(process.env.GETRIEBE_PARALLEL_EXPORT, xml);
@@ -294,10 +299,22 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
   async function details(id: string) {
     const reply = await get(requester, `/instances/${id}`);
     expect(reply.status(), await reply.text()).toBe(200);
-    return await reply.json() as { status: string; data: { reviewVotes?: boolean[]; amount: string; approved?: boolean }; userTasks: { id: string; bpmnElementId: string; scopePath?: { id: string; bpmnElementId: string }[]; multiInstance?: { roundId: string; item: string } }[] };
+    return await reply.json() as {
+      status: string;
+      versionId: string;
+      data: { reviewKinds?: string[]; reviewVotes?: boolean[]; amount: string; approved?: boolean };
+      decisionHistory: { ruleId: string; executionId: string; scopePath?: { id: string }[] }[];
+      userTasks: { id: string; bpmnElementId: string; scopePath?: { id: string; bpmnElementId: string }[]; multiInstance?: { roundId: string; item: string; index: number } }[];
+    };
   }
-  async function start(reviewKinds: string[]) {
-    const reply = await post(requester, `/models/${modelId}/instances`, { versionId, data: { amount: '125.5', reviewKinds } });
+  function reviewKinds(tasks: Awaited<ReturnType<typeof details>>['userTasks']) {
+    return tasks.map(({ multiInstance }) => {
+      if (!multiInstance) throw new Error('Expected a review-round member');
+      return multiInstance;
+    }).sort((a, b) => a.index - b.index).map(({ item }) => item);
+  }
+  async function start() {
+    const reply = await post(requester, `/models/${modelId}/instances`, { versionId, data: { amount: '9500' } });
     expect(reply.status(), await reply.text()).toBe(201);
     return (await reply.json() as { id: string }).id;
   }
@@ -322,7 +339,8 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
 
   try {
     await Promise.all(pages.map((actor, index) => signInToWorklist(actor, worklistOrigin!, ['requester', 'budget', 'einkauf', 'compliance', 'reviewer', 'senior-reviewer'][index]!)));
-    const two = await start(['budget', 'einkauf']);
+    const two = await start();
+    expect((await details(two)).decisionHistory.map(({ ruleId }) => ruleId)).toEqual(['standardReviews']);
     await perform(purchasing, two, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: true });
     const waiting = await details(two);
     expect(waiting.data.approved).toBeUndefined();
@@ -335,39 +353,50 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
     await perform(confirmer, two, 'confirmOrder', 'confirmOrder', {});
     expect((await details(two)).status).toBe('completed');
 
-    const three = await start(['budget', 'einkauf', 'compliance']);
-    const first = (await details(three)).userTasks[0];
+    const revisedOrder = await start();
+    const initial = await details(revisedOrder);
+    expect(initial.versionId).toBe(versionId);
+    expect(reviewKinds(initial.userTasks)).toEqual(['budget', 'einkauf']);
+    expect(initial.decisionHistory.map(({ ruleId }) => ruleId)).toEqual(['standardReviews']);
+    const first = initial.userTasks[0];
     const firstRound = first?.multiInstance?.roundId;
     const firstScope = first?.scopePath?.[0]?.id;
     expect(firstRound).toBeTruthy();
     expect(firstScope).toBeTruthy();
-    await perform(compliance, three, 'reviewOrder', 'reviewOrder · compliance', { reviewVote: true });
-    await perform(purchasing, three, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: false });
-    expect((await details(three)).data.reviewVotes).toBeUndefined();
-    await perform(budget, three, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
-    await expect.poll(async () => (await details(three)).userTasks.map(task => task.bpmnElementId)).toEqual(['reviseOrder']);
-    expect((await details(three)).data.approved).toBe(false);
-    expect((await details(three)).data.reviewVotes).toBeUndefined();
-    await perform(requester, three, 'reviseOrder', 'reviseOrder', { amount: '250' });
-    const next = await details(three);
-    expect(next.data.amount).toBe('250');
-    expect(next.userTasks).toHaveLength(3);
+    await perform(purchasing, revisedOrder, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: false });
+    expect((await details(revisedOrder)).data.reviewVotes).toBeUndefined();
+    await perform(budget, revisedOrder, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
+    await expect.poll(async () => (await details(revisedOrder)).userTasks.map(task => task.bpmnElementId)).toEqual(['reviseOrder']);
+    expect((await details(revisedOrder)).data.approved).toBe(false);
+    expect((await details(revisedOrder)).data.reviewVotes).toBeUndefined();
+    await perform(requester, revisedOrder, 'reviseOrder', 'reviseOrder', { amount: '10000' });
+    const next = await details(revisedOrder);
+    expect(next.versionId).toBe(versionId);
+    expect(next.data.amount).toBe('10000');
+    expect(reviewKinds(next.userTasks)).toEqual(['budget', 'einkauf', 'compliance']);
+    expect(next.data.reviewKinds).toBeUndefined();
+    expect(next.decisionHistory.map(({ ruleId }) => ruleId)).toEqual(['standardReviews', 'extendedReviews']);
+    expect(next.decisionHistory[0]).toEqual(initial.decisionHistory[0]);
+    expect(next.decisionHistory[1]?.executionId).not.toBe(initial.decisionHistory[0]?.executionId);
     expect(next.userTasks.every(task => task.multiInstance?.roundId !== firstRound)).toBe(true);
     const nextScope = next.userTasks[0]?.scopePath?.[0]?.id;
     expect(nextScope).toBeTruthy();
     expect(nextScope).not.toEqual(firstScope);
+    expect(next.decisionHistory[1]?.scopePath?.[0]?.id).toBe(nextScope);
     expect(next.userTasks.every(task => task.scopePath?.[0]?.id === nextScope)).toBe(true);
-    const secondRoundInputs = await perform(budget, three, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
-    expect(secondRoundInputs.amount).toBe('250');
-    await perform(compliance, three, 'reviewOrder', 'reviewOrder · compliance', { reviewVote: true });
-    await perform(purchasing, three, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: true });
-    await expect.poll(async () => (await details(three)).userTasks.map(task => task.bpmnElementId)).toEqual(['confirmOrder']);
-    expect((await details(three)).data.approved).toBe(true);
-    expect((await details(three)).data.reviewVotes).toBeUndefined();
+    const secondRoundInputs = await perform(budget, revisedOrder, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
+    expect(secondRoundInputs.amount).toBe('10000');
+    await perform(compliance, revisedOrder, 'reviewOrder', 'reviewOrder · compliance', { reviewVote: true });
+    await perform(purchasing, revisedOrder, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: true });
+    await expect.poll(async () => (await details(revisedOrder)).userTasks.map(task => task.bpmnElementId)).toEqual(['confirmOrder']);
+    expect((await details(revisedOrder)).data.approved).toBe(true);
+    expect((await details(revisedOrder)).data.reviewVotes).toBeUndefined();
     await setTime(clockFile!, now + 60_000);
-    await expect.poll(async () => (await details(three)).userTasks.map(task => task.bpmnElementId)).toEqual(['seniorSignoff']);
-    await perform(senior, three, 'seniorSignoff', 'seniorSignoff', {});
-    expect((await details(three)).status).toBe('completed');
+    await expect.poll(async () => (await details(revisedOrder)).userTasks.map(task => task.bpmnElementId)).toEqual(['seniorSignoff']);
+    await perform(senior, revisedOrder, 'seniorSignoff', 'seniorSignoff', {});
+    const done = await details(revisedOrder);
+    expect(done.status).toBe('completed');
+    expect(done.decisionHistory).toEqual(next.decisionHistory);
   } finally {
     await Promise.all(pages.map(actor => actor.close()));
   }
