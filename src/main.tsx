@@ -8,6 +8,8 @@ import 'bpmn-js/dist/assets/bpmn-font/css/bpmn.css';
 import '@bpmn-io/properties-panel/assets/properties-panel.css';
 import { createProfileModule, defaultFeatures } from './profile';
 import { DomainPanel } from './domain';
+import { callActivity, callBindingIssue, callCapability, callDraft } from './call-reference';
+import { itemKind } from './item-types';
 import { expressionLanguage, getriebeExtension } from './extension';
 import { Connection } from './connection';
 import { businessRuleTask, decisionCapability } from './decision-table';
@@ -16,14 +18,18 @@ import { prepareBpmnImport } from './bpmn-import';
 import { isSubProcess, scopedElements, visibleFields } from './scopes';
 import { scriptLanguages, scriptTask } from './script-task';
 import { parallelLoopType, parallelReviewFeatures } from './parallel-review';
-import { ServerClient, readProfile, type CapabilityReport } from './server';
+import { ServerClient, readProfile, type CapabilityReport, type ConnectedRegistry } from './server';
 import './style.css';
 
-type Semantic = TimerElement & { scriptFormat?: string; $parent?: Semantic; triggeredByEvent?: boolean; isForCompensation?: boolean; ioSpecification?: Semantic; dataInputAssociations?: Array<{ sourceRef?: Semantic[] }>; dataOutputAssociations?: Array<{ targetRef?: Semantic }>; flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; conditionExpression?: unknown; expressionLanguage?: string; sourceRef?: Semantic; targetRef?: Semantic; loopCharacteristics?: TimerElement & { isSequential?: boolean; behavior?: string; loopCardinality?: unknown; completionCondition?: unknown; loopDataInputRef?: unknown; loopDataOutputRef?: unknown; inputDataItem?: unknown; outputDataItem?: unknown } };
+type Semantic = TimerElement & { scriptFormat?: string; $parent?: Semantic; triggeredByEvent?: boolean; isForCompensation?: boolean; ioSpecification?: Semantic; dataInputAssociations?: Array<{ sourceRef?: Semantic[]; targetRef?: Semantic }>; dataOutputAssociations?: Array<{ sourceRef?: Semantic[]; targetRef?: Semantic }>; calledElement?: string; $attrs?: Record<string, string>; imports?: Array<{ namespace?: string; importType?: string; location?: string }>; dataInputs?: Semantic[]; dataOutputs?: Semantic[]; inputSets?: Array<{ dataInputRefs?: Semantic[] }>; outputSets?: Array<{ dataOutputRefs?: Semantic[] }>; structureRef?: string; isCollection?: boolean; itemSubjectRef?: Semantic; name?: string; flowElements?: Semantic[]; rootElements?: Semantic[]; properties?: Semantic[]; resources?: Semantic[]; conditionExpression?: unknown; expressionLanguage?: string; sourceRef?: Semantic; targetRef?: Semantic; loopCharacteristics?: TimerElement & { isSequential?: boolean; behavior?: string; loopCardinality?: unknown; completionCondition?: unknown; loopDataInputRef?: unknown; loopDataOutputRef?: unknown; inputDataItem?: unknown; outputDataItem?: unknown } };
 type DiagramElement = { id: string; businessObject: Semantic };
 type Finding = { id: string; message: string; selectable: boolean };
 
-function checkScopeElement(element: Semantic, scope: Semantic): string | undefined {
+function covers(ports: readonly Semantic[] = [], refs: readonly Semantic[] = []) {
+  return refs.length === ports.length && ports.every(port => refs.includes(port));
+}
+
+function checkScopeElement(element: Semantic, scope: Semantic, definitions: Semantic | undefined): string | undefined {
   if (isSubProcess(element)) {
     if (element.triggeredByEvent || element.isForCompensation)
       return 'Use an ordinary embedded Sub-Process.';
@@ -39,6 +45,22 @@ function checkScopeElement(element: Semantic, scope: Semantic): string | undefin
     const members = scope.flowElements ?? [];
     if (!sourceRef || !targetRef || !members.includes(sourceRef) || !members.includes(targetRef))
       return 'A Sequence Flow must connect nodes in the same scope.';
+  }
+  if (element.$type === callActivity && definitions) {
+    if (element.loopCharacteristics || element.resources?.length)
+      return 'Call Activities use the target process roles and one execution per activation.';
+    const fields = new Map(visibleFields(scope).flatMap(field => {
+      const kind = itemKind(field.itemSubjectRef);
+      return field.id && kind ? [[field.id, kind] as const] : [];
+    }));
+    const problem = callBindingIssue(callDraft(element, definitions), fields);
+    if (problem) return problem;
+    const spec = element.ioSpecification;
+    const inputSet = spec?.inputSets?.[0];
+    const outputSet = spec?.outputSets?.[0];
+    if (spec?.inputSets?.length !== 1 || spec.outputSets?.length !== 1 ||
+        !covers(spec.dataInputs, inputSet?.dataInputRefs) || !covers(spec.dataOutputs, outputSet?.dataOutputRefs))
+      return 'Declare one InputSet and one OutputSet that reference every port once.';
   }
   if (element.$type === 'bpmn:UserTask' || element.$type === 'bpmn:ServiceTask' || element.$type === businessRuleTask || element.$type === scriptTask) {
     const fields = new Set(visibleFields(scope));
@@ -60,6 +82,7 @@ function App() {
   const refreshFindings = useRef<() => void>(() => {});
   const profile = useRef({ features: new Set(defaultFeatures) });
   const [editor, setEditor] = useState<BpmnModeler | null>(null);
+  const [connectedRegistry, setConnectedRegistry] = useState<ConnectedRegistry>();
   const [changed, setChanged] = useState(false);
   const [error, setError] = useState('');
   const [name, setName] = useState('Untitled');
@@ -113,7 +136,7 @@ function App() {
     const inspect = () => {
       const registry = instance.get('elementRegistry') as { get(id: string): DiagramElement | undefined };
       const definitions = instance.getDefinitions() as Semantic | undefined;
-      const capability: Record<string, string> = { 'bpmn:StartEvent': 'sequence', 'bpmn:EndEvent': 'sequence', 'bpmn:SequenceFlow': 'sequence', 'bpmn:UserTask': 'user-task', 'bpmn:ServiceTask': 'service-task', [businessRuleTask]: decisionCapability, 'bpmn:ExclusiveGateway': 'xor', 'bpmn:ParallelGateway': 'and', 'bpmn:DataObject': 'typed-data', 'bpmn:Property': 'typed-data', 'bpmn:SubProcess': 'embedded-subprocess' };
+      const capability: Record<string, string> = { 'bpmn:StartEvent': 'sequence', 'bpmn:EndEvent': 'sequence', 'bpmn:SequenceFlow': 'sequence', 'bpmn:UserTask': 'user-task', 'bpmn:ServiceTask': 'service-task', [businessRuleTask]: decisionCapability, 'bpmn:ExclusiveGateway': 'xor', 'bpmn:ParallelGateway': 'and', 'bpmn:DataObject': 'typed-data', 'bpmn:Property': 'typed-data', 'bpmn:SubProcess': 'embedded-subprocess', [callActivity]: callCapability };
       const nodes = (definitions?.rootElements ?? []).filter(element => element.$type === 'bpmn:Process').flatMap(process => [...scopedElements(process)]);
       setFindings(nodes.flatMap(({ element, scope }) => {
         const type = element.$type;
@@ -131,7 +154,7 @@ function App() {
             ? `Unsupported Script Task language ${element.scriptFormat}.`
             : 'Choose a Script Task language.'
           : undefined;
-        const scopeFinding = checkScopeElement(element, scope);
+        const scopeFinding = checkScopeElement(element, scope, definitions);
         const eventWithDefinition = !scopedTermination && ['bpmn:StartEvent', 'bpmn:EndEvent'].includes(type) && (element.eventDefinitions?.length ?? 0) > 0;
         const loopType = element.loopCharacteristics?.$type;
         const multi = loopType === parallelLoopType ? element.loopCharacteristics : undefined;
@@ -201,6 +224,6 @@ function App() {
     } catch (reason) { setError(`Could not export file: ${String(reason)}`); }
     finally { finish(); }
   }
-  return <main className="workspace"><header className="bar"><div><strong>Getriebe</strong><span className="product">Modeler</span></div><span className="document">{name}{changed ? ' • Unsaved changes' : ''}</span><Button disabled={busy || !editor} onClick={() => void newDiagram()}>New</Button><Button disabled={busy || !editor} onClick={() => file.current?.click()}>Open</Button><input ref={file} type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden onChange={event => { const selected = event.target.files?.[0]; event.target.value = ''; void openFile(selected); }}/><Button disabled={busy || !editor} onClick={() => void exportFile()}>Export BPMN</Button><Button disabled={busy || !editor || !history.undo} onClick={() => (modeler.current?.get('commandStack') as { undo(): void } | undefined)?.undo()}>Undo</Button><Button disabled={busy || !editor || !history.redo} onClick={() => (modeler.current?.get('commandStack') as { redo(): void } | undefined)?.redo()}>Redo</Button></header>{editor && <Connection modeler={editor} applyProfile={applyProfile} getXml={getXml} replaceXml={replaceXml} busy={busy} beginOperation={beginOperation}/>}<div className="editor" inert={busy || !editor}><div className="canvas" ref={canvas} aria-label="BPMN diagram"/><aside className="properties" aria-label="Properties">{editor && <DomainPanel modeler={editor} features={profile.current.features}/>}<div ref={panel}/></aside></div><section className="findings" aria-label="Profile findings"><strong>{profileLabel}</strong><span>Local checks are incomplete. Validate with a server before deployment.</span>{findings.map(finding => finding.selectable ? <button key={finding.id} disabled={busy} onClick={() => { const registry = modeler.current?.get('elementRegistry') as { get(id: string): DiagramElement | undefined } | undefined; const target = registry?.get(finding.id); if (target && modeler.current) { (modeler.current.get('canvas') as { scrollToElement(element: DiagramElement): void }).scrollToElement(target); (modeler.current.get('selection') as { select(element: DiagramElement): void }).select(target); } }}>{finding.message} ({finding.id})</button> : <span key={finding.id}>{finding.message} ({finding.id}; no diagram element)</span>)}</section>{error && <p role="alert">{error}</p>}</main>;
+  return <main className="workspace"><header className="bar"><div><strong>Getriebe</strong><span className="product">Modeler</span></div><span className="document">{name}{changed ? ' • Unsaved changes' : ''}</span><Button disabled={busy || !editor} onClick={() => void newDiagram()}>New</Button><Button disabled={busy || !editor} onClick={() => file.current?.click()}>Open</Button><input ref={file} type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden onChange={event => { const selected = event.target.files?.[0]; event.target.value = ''; void openFile(selected); }}/><Button disabled={busy || !editor} onClick={() => void exportFile()}>Export BPMN</Button><Button disabled={busy || !editor || !history.undo} onClick={() => (modeler.current?.get('commandStack') as { undo(): void } | undefined)?.undo()}>Undo</Button><Button disabled={busy || !editor || !history.redo} onClick={() => (modeler.current?.get('commandStack') as { redo(): void } | undefined)?.redo()}>Redo</Button></header>{editor && <Connection modeler={editor} applyProfile={applyProfile} getXml={getXml} replaceXml={replaceXml} busy={busy} beginOperation={beginOperation} onRegistryChange={setConnectedRegistry}/>}<div className="editor" inert={busy || !editor}><div className="canvas" ref={canvas} aria-label="BPMN diagram"/><aside className="properties" aria-label="Properties">{editor && <DomainPanel modeler={editor} features={profile.current.features} connectedRegistry={connectedRegistry}/>}<div ref={panel}/></aside></div><section className="findings" aria-label="Profile findings"><strong>{profileLabel}</strong><span>Local checks are incomplete. Validate with a server before deployment.</span>{findings.map(finding => finding.selectable ? <button key={finding.id} disabled={busy} onClick={() => { const registry = modeler.current?.get('elementRegistry') as { get(id: string): DiagramElement | undefined } | undefined; const target = registry?.get(finding.id); if (target && modeler.current) { (modeler.current.get('canvas') as { scrollToElement(element: DiagramElement): void }).scrollToElement(target); (modeler.current.get('selection') as { select(element: DiagramElement): void }).select(target); } }}>{finding.message} ({finding.id})</button> : <span key={finding.id}>{finding.message} ({finding.id}; no diagram element)</span>)}</section>{error && <p role="alert">{error}</p>}</main>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

@@ -1,9 +1,14 @@
+import { fieldTypes } from './item-types';
+
 export type Feature = { id: string; status: 'supported' | 'unsupported' };
 export type CapabilityReport = { implementation: { name: string; version: string }; catalog: { id: string; version: string }; features: Feature[] };
 export type Diagnostic = { severity: string; code: string; message: string; elementId?: string };
 export type Behavior = { property: string; result: string; message: string; assumptions?: string[]; limits?: Record<string, number>; counterexample?: { elementId?: string } };
 export type Validation = { deployable: boolean; structure: string; checkerVersion: string; diagnostics: Diagnostic[]; behavioralChecks: Behavior[] };
-export type Model = { id: string; bpmnIdentity: { processId: string }; defaultVersionId?: string };
+export type Model = { id: string; bpmnIdentity: { processId: string; targetNamespace?: string }; defaultVersionId?: string };
+export type ConnectedRegistry = { client: ServerClient; models: Model[] };
+export type ProcessPort = { name: string; kind: string };
+export type ProcessInterface = { inputs: ProcessPort[]; outputs: ProcessPort[] };
 export type Version = { id: string; versionNumber: number; status?: string };
 export type Deployment = { modelId: string; versionId: string; versionNumber: number; validation: Validation };
 
@@ -64,8 +69,21 @@ export class ServerClient {
     do { const params = new URLSearchParams({ limit: '100' }); if (cursor) params.set('cursor', cursor); const page = object(await this.request(`${path}?${params}`), 'page'); result.push(...array(page.items, 'page items')); cursor = page.nextCursor === undefined ? undefined : text(page.nextCursor, 'cursor'); if (cursor && seen.has(cursor)) throw new Error('Server returned a repeated cursor'); if (cursor) seen.add(cursor); } while (cursor);
     return result;
   }
-  async models(): Promise<Model[]> { return (await this.pages('/models')).map(item => { const model = object(item, 'model'); const identity = object(model.bpmnIdentity, 'BPMN identity'); return { id: text(model.id, 'model ID'), bpmnIdentity: { processId: text(identity.processId, 'process ID') }, ...(typeof model.defaultVersionId === 'string' ? { defaultVersionId: model.defaultVersionId } : {}) }; }); }
+  async models(): Promise<Model[]> { return (await this.pages('/models')).map(item => { const model = object(item, 'model'); const identity = object(model.bpmnIdentity, 'BPMN identity'); return { id: text(model.id, 'model ID'), bpmnIdentity: { processId: text(identity.processId, 'process ID'), ...(typeof identity.targetNamespace === 'string' ? { targetNamespace: identity.targetNamespace } : {}) }, ...(typeof model.defaultVersionId === 'string' ? { defaultVersionId: model.defaultVersionId } : {}) }; }); }
   async versions(modelId: string): Promise<Version[]> { return (await this.pages(`/models/${encodeURIComponent(modelId)}/versions`)).map(item => { const value = object(item, 'version'); if (typeof value.versionNumber !== 'number') throw new Error('Invalid model version number'); return { id: text(value.id, 'version ID'), versionNumber: value.versionNumber, ...(typeof value.status === 'string' ? { status: value.status } : {}) }; }); }
+  async processInterface(id: string): Promise<ProcessInterface | undefined> {
+    const version = object(await this.request(`/model-versions/${encodeURIComponent(id)}`), 'model version');
+    if (version.processInterface === undefined) return;
+    const ports = object(version.processInterface, 'process interface');
+    const read = (raw: unknown) => array(raw, 'process ports').map(value => {
+      const port = object(value, 'process port');
+      const name = text(port.name, 'port name');
+      const kind = text(port.kind, 'port type');
+      if (!fieldTypes.includes(kind)) throw new Error(`Unsupported process port type ${kind}`);
+      return { name, kind };
+    });
+    return { inputs: read(ports.inputs), outputs: read(ports.outputs) };
+  }
   async version(id: string): Promise<string> { const result = await this.request(`/model-versions/${encodeURIComponent(id)}/bpmn`, {}, 'text'); return text(result, 'BPMN'); }
 }
 export type CachedProfile = { identity: string; capturedAt: string; report: CapabilityReport };

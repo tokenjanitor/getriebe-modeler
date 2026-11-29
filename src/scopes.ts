@@ -3,6 +3,7 @@ type ScopeElement<T> = {
   $parent?: T;
   flowElements?: T[];
   properties?: T[];
+  ioSpecification?: { dataInputs?: T[]; dataOutputs?: T[] };
 };
 
 export function isSubProcess(element: { $type: string } | undefined): boolean {
@@ -24,6 +25,7 @@ export function visibleFields<T extends ScopeElement<T>>(scope: T): T[] {
   const fields: T[] = [];
   for (let current: T | undefined = scope; current; current = enclosingScope(current.$parent)) {
     fields.push(...localFields(current));
+    if (current.$type === 'bpmn:Process') fields.push(...(current.ioSpecification?.dataInputs ?? []), ...(current.ioSpecification?.dataOutputs ?? []));
   }
   return fields;
 }

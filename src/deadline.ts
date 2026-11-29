@@ -1,10 +1,12 @@
 import { expressionLanguage } from './extension';
+import { callActivity, callCapability } from './call-reference';
 
 export const intermediateTimerCapability = 'intermediate-timer';
 export const scopeDeadlineCapability = 'subprocess-boundary-timer';
 export const terminateCapability = 'terminate-end';
 
 export function deadlineFeatures(target: TimerElement | undefined): readonly string[] {
+  if (target?.$type === callActivity) return ['boundary-timer', scopeDeadlineCapability, callCapability, 'expressions'];
   return target?.$type === 'bpmn:SubProcess'
     ? ['boundary-timer', scopeDeadlineCapability, 'embedded-subprocess', 'expressions']
     : ['boundary-timer', 'user-task', 'expressions'];
@@ -74,8 +76,8 @@ export function inspectTimer(
   if (boundary) {
     if (definition === undefined || element.cancelActivity === false) return 'Use an interrupting Boundary Timer.';
     const host = element.attachedToRef;
-    if ((host?.$type !== 'bpmn:UserTask' && host?.$type !== 'bpmn:SubProcess') || !nodes.includes(host))
-      return 'Attach the timer to a User Task or an embedded Sub-Process in the same scope.';
+    if ((host?.$type !== 'bpmn:UserTask' && host?.$type !== 'bpmn:SubProcess' && host?.$type !== callActivity) || !nodes.includes(host))
+      return 'Attach the timer to a User Task, embedded Sub-Process or Call Activity in the same scope.';
     if (host.loopCharacteristics?.$type === 'bpmn:MultiInstanceLoopCharacteristics') return 'A Boundary Timer cannot attach to a parallel Multi-Instance User Task.';
     if (host.loopCharacteristics !== undefined) return 'A timed activity cannot have Standard Loop Characteristics.';
     if (nodes.some(node => node !== element && node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === host))

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  id="DraftDefinitions" targetNamespace="urn:getriebe:modeler:call-draft">
+  <bpmn:itemDefinition id="AmountType" structureRef="xsd:decimal" />
+  <bpmn:itemDefinition id="ApprovalType" structureRef="xsd:boolean" />
+  <bpmn:process id="Request" isExecutable="true">
+    <bpmn:property id="requestAmount" itemSubjectRef="AmountType" />
+    <bpmn:property id="requestApproved" itemSubjectRef="ApprovalType" />
+    <bpmn:startEvent id="Start"><bpmn:outgoing>Begin</bpmn:outgoing></bpmn:startEvent>
+    <bpmn:userTask id="ReviewHere">
+      <bpmn:incoming>Begin</bpmn:incoming>
+      <bpmn:outgoing>Finish</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:endEvent id="End"><bpmn:incoming>Finish</bpmn:incoming></bpmn:endEvent>
+    <bpmn:sequenceFlow id="Begin" sourceRef="Start" targetRef="ReviewHere" />
+    <bpmn:sequenceFlow id="Finish" sourceRef="ReviewHere" targetRef="End" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram">
+    <bpmndi:BPMNPlane id="Plane" bpmnElement="Request">
+      <bpmndi:BPMNShape id="Start_di" bpmnElement="Start">
+        <dc:Bounds x="130" y="115" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="ReviewHere_di" bpmnElement="ReviewHere">
+        <dc:Bounds x="220" y="93" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="End_di" bpmnElement="End">
+        <dc:Bounds x="380" y="115" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Begin_di" bpmnElement="Begin">
+        <di:waypoint x="166" y="133" /><di:waypoint x="220" y="133" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Finish_di" bpmnElement="Finish">
+        <di:waypoint x="320" y="133" /><di:waypoint x="380" y="133" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

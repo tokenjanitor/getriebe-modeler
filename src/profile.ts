@@ -1,4 +1,5 @@
 import type { ModuleDeclaration } from 'didi';
+import { callActivity, callCapability } from './call-reference';
 import { businessRuleTask, decisionCapability } from './decision-table';
 import { intermediateTimerCapability, scopeDeadlineCapability, terminateCapability } from './deadline';
 import { isSubProcess } from './scopes';
@@ -11,7 +12,7 @@ type Palette = { registerProvider(priority: number, provider: object): void };
 type ContextPad = { registerProvider(priority: number, provider: object): void };
 type Popup = { registerProvider(name: string, priority: number, provider: object): void };
 
-export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', intermediateTimerCapability, scopeDeadlineCapability, terminateCapability, 'parallel-multi-instance', 'embedded-subprocess', decisionCapability, expressionScript.capability];
+export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', intermediateTimerCapability, scopeDeadlineCapability, terminateCapability, 'parallel-multi-instance', 'embedded-subprocess', callCapability, decisionCapability, expressionScript.capability];
 export type Profile = { features: Set<string> };
 
 export function createProfileModule(profile: Profile): ModuleDeclaration {
@@ -37,6 +38,7 @@ class PaletteFilter {
       for (const [key, type, icon, title] of [
         ['user-task', 'bpmn:UserTask', 'bpmn-icon-user-task', 'Create user task'],
         ['service-task', 'bpmn:ServiceTask', 'bpmn-icon-service-task', 'Create service task'],
+        [callCapability, callActivity, 'bpmn-icon-call-activity', 'Create call activity'],
         [decisionCapability, businessRuleTask, 'bpmn-icon-business-rule-task', 'Create business rule task'],
         ['script-task', scriptTask, 'bpmn-icon-script-task', 'Create script task'],
         ['parallel-gateway', 'bpmn:ParallelGateway', 'bpmn-icon-gateway-parallel', 'Create parallel gateway'],
@@ -64,11 +66,12 @@ class ReplaceFilter {
     return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => {
       if (key === 'replace-with-timer-intermediate-catch')
         return profile.features.has(intermediateTimerCapability) && profile.features.has('expressions');
+      if (key === 'replace-with-call-activity') return profile.features.has(callCapability);
       if (key === 'replace-with-terminate-end')
         return profile.features.has(terminateCapability) && isSubProcess(element.businessObject?.$parent);
       if (!supported.has(key)) return false; if (key.includes('subprocess')) return profile.features.has('embedded-subprocess'); if (key.includes('user-task')) return profile.features.has('user-task'); if (key === 'replace-with-rule-task') return profile.features.has(decisionCapability); if (key === 'replace-with-script-task') return canModelScripts(profile.features); if (key.includes('service-task')) return profile.features.has('service-task'); if (key.includes('exclusive-gateway')) return profile.features.has('xor'); if (key.includes('parallel-gateway')) return profile.features.has('and'); return profile.features.has('sequence'); }));
   }
-  getPopupMenuHeaderEntries(element: { businessObject?: { $type: string } }) { return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => !isSubProcess(element.businessObject) && element.businessObject?.$type !== businessRuleTask && element.businessObject?.$type !== scriptTask && key === 'toggle-loop' && profile.features.has('activity-loop'))); }
+  getPopupMenuHeaderEntries(element: { businessObject?: { $type: string } }) { return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => !isSubProcess(element.businessObject) && element.businessObject?.$type !== businessRuleTask && element.businessObject?.$type !== scriptTask && element.businessObject?.$type !== callActivity && key === 'toggle-loop' && profile.features.has('activity-loop'))); }
 }
 class DeadlinePropertiesFilter {
   static $inject = ['propertiesPanel'];

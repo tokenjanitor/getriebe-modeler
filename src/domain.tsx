@@ -1,5 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type BpmnModeler from 'bpmn-js/lib/Modeler';
+import { CallActivityEditor } from './call-editor';
+import { bpmnNamespace, callActivity, callCapability, callDraft, type CallDraft, elementNamespace, type PortDirection, type CallPort } from './call-reference';
+import { fieldTypes, itemKind, xsdNamespace } from './item-types';
+import type { ConnectedRegistry } from './server';
 import { deadlineFeatures, durationText, initialDuration, invalidDuration, timerDefinition, timerFeatures, type TimerElement, validDuration } from './deadline';
 import { businessRuleTask, decisionCapability, decisionExtensionType, decisionTemplate, DecisionTableDialog } from './decision-table';
 import { expressionLanguage } from './extension';
@@ -10,6 +14,7 @@ import { ParallelReviewForm, parallelLoopType, parallelReviewFeatures, readLooku
 type Obj = TimerElement & {
   $type: string; get?(key: string): unknown; $parent?: Obj; $attrs?: Record<string, string>; 'getriebe:handler'?: string;
   id?: string; name?: string; body?: string; structureRef?: string; scriptFormat?: string; script?: string;
+  calledElement?: string; imports?: Obj[]; namespace?: string; location?: string; importType?: string;
   extensionElements?: Obj; values?: Obj[]; xml?: string;
   rootElements?: Obj[]; properties?: Obj[]; flowElements?: Obj[]; itemSubjectRef?: Obj;
   resources?: Obj[]; resourceRef?: Obj; resourceAssignmentExpression?: Obj; expression?: Obj;
@@ -39,26 +44,7 @@ function id(prefix: string): string { return `${prefix}_${crypto.randomUUID().re
 function validId(value: string): boolean { return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value); }
 function parent(child: Obj, container: Obj): Obj { child.$parent = container; return child; }
 
-const xsdNamespace = 'http://www.w3.org/2001/XMLSchema';
-const scalarTypes = new Set(['string', 'boolean', 'long', 'decimal']);
-const fieldTypes = [...scalarTypes, 'string-list', 'boolean-list'];
-
-function itemKind(item: Obj | undefined): string | undefined {
-  const reference = item?.structureRef;
-  if (!reference) return;
-  const [first, second, extra] = reference.split(':');
-  if (extra !== undefined) return;
-  const name = second ?? first;
-  if (!scalarTypes.has(name)) return;
-  const attribute = second === undefined ? 'xmlns' : `xmlns:${first}`;
-  for (let scope: Obj | undefined = item; scope; scope = scope.$parent) {
-    const uri = scope.$attrs?.[attribute];
-    if (uri !== undefined)
-      return uri === xsdNamespace ? (item?.isCollection ? `${name}-list` : name) : undefined;
-  }
-}
-
-export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; features: Set<string> }) {
+export function DomainPanel({ modeler, features, connectedRegistry }: { modeler: BpmnModeler; features: Set<string>; connectedRegistry: ConnectedRegistry | undefined }) {
   const [, render] = useState(0);
   const [fieldName, setFieldName] = useState('');
   const [fieldType, setFieldType] = useState('string');
@@ -87,6 +73,8 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     && (scope.flowElements?.filter(element => element.$type === 'bpmn:SequenceFlow'
       && element.get?.('sourceRef') === gateway).length ?? 0) > 1 ? { flow, gateway } : undefined;
   const task = current && ['bpmn:UserTask', 'bpmn:ServiceTask', businessRuleTask, scriptTask].includes(current.businessObject.$type) ? current : undefined;
+  const selectedCall = current?.businessObject.$type === callActivity ? current : undefined;
+  const currentCall = selectedCall === undefined ? undefined : callDraft(selectedCall.businessObject, definitions);
   const factory = modeler.get('moddle') as Factory;
   const bpmnFactory = modeler.get('bpmnFactory') as Pick<Factory, 'create'>;
   const modeling = modeler.get('modeling') as Modeling;
@@ -100,7 +88,7 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   const userTask = task?.businessObject.$type === 'bpmn:UserTask' ? task : undefined;
   const selectedTimer = timerDefinition(current?.businessObject) ? current : undefined;
   const timer = selectedTimer?.businessObject.eventDefinitions?.[0];
-  const deadlineTarget = current && isSubProcess(current.businessObject) ? current : userTask;
+  const deadlineTarget = selectedCall ?? (current && isSubProcess(current.businessObject) ? current : userTask);
   const deadlineScope = enclosingScope(deadlineTarget?.businessObject.$parent);
   const attached = deadlineTarget && deadlineScope?.flowElements?.find(node => node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === deadlineTarget.businessObject);
   const canAddDeadline = deadlineFeatures(deadlineTarget?.businessObject).every(feature => features.has(feature));
@@ -302,6 +290,68 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     const key = isInput ? 'dataInputAssociations' : 'dataOutputAssociations';
     execute([claim(port), change(set, { [refs]: [...(set[refs] ?? []), port] }), change(spec, { [collection]: [...(spec[collection] ?? []), port], [setName]: [set], [otherSetName]: [otherSet] }), change(bo, { ioSpecification: spec, [key]: [...(bo[key] ?? []), association] })]);
   }
+  function saveCall(draft: CallDraft) {
+    if (!selectedCall || !features.has(callCapability)) return;
+    const activity = selectedCall.businessObject;
+    const spec = parent(factory.create('bpmn:InputOutputSpecification'), activity);
+    const commands: Command[] = [];
+
+    function mapPorts(direction: PortDirection, entries: CallPort[]) {
+      const input = direction === 'input';
+      const associations: Obj[] = [];
+      const ports = entries.map(({ name, field: fieldId }) => {
+        const field = fields.find(candidate => candidate.id === fieldId);
+        if (!field?.itemSubjectRef) throw new Error(`Field ${fieldId} is unavailable.`);
+        const port = parent(factory.create(input ? 'bpmn:DataInput' : 'bpmn:DataOutput', {
+          id: id(input ? 'Input' : 'Output'), name: name.trim(),
+          itemSubjectRef: field.itemSubjectRef,
+          isCollection: field.itemSubjectRef.isCollection,
+        }), spec);
+        commands.push(claim(port));
+        associations.push(parent(factory.create(input ? 'bpmn:DataInputAssociation' : 'bpmn:DataOutputAssociation', {
+          sourceRef: [input ? field : port], targetRef: input ? port : field,
+        }), activity));
+        return port;
+      });
+      const set = parent(factory.create(input ? 'bpmn:InputSet' : 'bpmn:OutputSet', {
+        [input ? 'dataInputRefs' : 'dataOutputRefs']: ports,
+      }), spec);
+      return { ports, set, associations };
+    }
+    const inputs = mapPorts('input', draft.inputs);
+    const outputs = mapPorts('output', draft.outputs);
+    spec.dataInputs = inputs.ports;
+    spec.dataOutputs = outputs.ports;
+    spec.inputSets = [inputs.set];
+    spec.outputSets = [outputs.set];
+
+    const namespace = draft.targetNamespace.trim();
+    const location = draft.location.trim();
+    const imports = definitions.imports ?? [];
+    const matching = imports.find(entry => entry.namespace === namespace && entry.importType === bpmnNamespace);
+    if (matching) {
+      if (matching.location !== location) commands.push(change(matching, { location }));
+    } else {
+      const imported = parent(factory.create('bpmn:Import', { namespace, location, importType: bpmnNamespace }), definitions);
+      commands.push(change(definitions, { imports: [...imports, imported] }));
+    }
+    let prefix = Object.keys(definitions.$attrs ?? {})
+      .filter(attribute => attribute.startsWith('xmlns:'))
+      .map(attribute => attribute.slice(6))
+      .find(candidate => elementNamespace(activity, candidate) === namespace);
+    if (prefix === undefined) {
+      let suffix = 1;
+      prefix = 'call';
+      while (elementNamespace(activity, prefix) !== undefined) prefix = `call${++suffix}`;
+      commands.push(change(definitions, { [`xmlns:${prefix}`]: namespace }));
+    }
+    execute([...commands, change(activity, {
+      calledElement: `${prefix}:${draft.processId.trim()}`,
+      ioSpecification: spec,
+      dataInputAssociations: inputs.associations,
+      dataOutputAssociations: outputs.associations,
+    }, selectedCall)]);
+  }
   function saveParallelReview(draft: ParallelReview) {
     if (!userTask || !canEditParallel) return;
     const bo = userTask.businessObject;
@@ -396,6 +446,17 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   return <section className="domain"><h2>Getriebe properties</h2>
     <details open><summary>{local ? `Local fields (${scope.name ?? scope.id})` : 'Process fields'}</summary><fieldset disabled={!features.has('typed-data')}><ul>{editableFields.map(field => <li key={field.id}><label>Field ID <input defaultValue={field.id} key={field.id} onBlur={event => { const value = event.target.value; if (value === field.id) return; if (!validId(value) || existing.has(value) || !!factory.ids.assigned(value)) { event.target.value = field.id ?? ''; setError('Choose a unique field ID starting with a letter or underscore.'); return; } renameField(field, value); }}/></label><label>Field type <select value={itemKind(field.itemSubjectRef) ?? ''} onChange={event => changeType(field, event.target.value)}><option value="" disabled>Unknown type</option>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label></li>)}</ul><form onSubmit={addField}><label>Field ID <input value={fieldName} onChange={e => setFieldName(e.target.value)} /></label><label>Type <select value={fieldType} onChange={e => setFieldType(e.target.value)}>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label><button>Add field</button></form></fieldset></details>
     <details><summary>Roles</summary><fieldset disabled={!features.has('user-task')}><ul>{roles.map(role => <li key={role.id}>{role.id}</li>)}</ul><form onSubmit={addRole}><label>Role key <input value={roleName} onChange={e => setRoleName(e.target.value)} /></label><button>Add role</button></form></fieldset></details>
+    {selectedCall && currentCall && <CallActivityEditor
+      key={JSON.stringify([selectedCall.id, currentCall])}
+      initial={currentCall}
+      fields={new Map(fields.flatMap(field => {
+        const kind = itemKind(field.itemSubjectRef);
+        return field.id && kind ? [[field.id, kind] as const] : [];
+      }))}
+      registry={connectedRegistry}
+      enabled={features.has(callCapability) && features.has('typed-data')}
+      onSave={saveCall}
+    />}
     {userTask && canEditParallel && <ParallelReviewForm key={JSON.stringify([userTask.id, parallel])} initial={parallel} inputs={fieldsOf('string-list')} outputs={fieldsOf('boolean-list')} roles={roles.flatMap(role => role.id ? [role.id] : [])} onSave={saveParallelReview} />}
     {deadlineTarget && canAddDeadline && !isParallelReview && <details open>
       <summary>Deadline</summary>

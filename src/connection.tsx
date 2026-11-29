@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type BpmnModeler from 'bpmn-js/lib/Modeler';
-import { ServerClient, ServerError, readProfile, saveProfile, forgetProfile, type CapabilityReport, type Model, type Validation, type Version } from './server';
+import { ServerClient, ServerError, readProfile, saveProfile, forgetProfile, type CapabilityReport, type ConnectedRegistry, type Model, type Validation, type Version } from './server';
 
 type Props = {
   modeler: BpmnModeler;
@@ -9,10 +9,11 @@ type Props = {
   replaceXml(xml: string, name: string): Promise<boolean>;
   busy: boolean;
   beginOperation(): (() => void) | undefined;
+  onRegistryChange(registry: ConnectedRegistry | undefined): void;
 };
 type Element = { id: string; businessObject: { $type: string } };
 
-export function Connection({ modeler, applyProfile, getXml, replaceXml, busy, beginOperation }: Props) {
+export function Connection({ modeler, applyProfile, getXml, replaceXml, busy, beginOperation, onRegistryChange }: Props) {
   const [path, setPath] = useState('/api/v1');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -24,6 +25,9 @@ export function Connection({ modeler, applyProfile, getXml, replaceXml, busy, be
   const [modelId, setModelId] = useState('');
   const [versions, setVersions] = useState<Version[]>([]);
   const [versionId, setVersionId] = useState('');
+  useEffect(() => {
+    onRegistryChange(client === undefined ? undefined : { client, models });
+  }, [client, models, onRegistryChange]);
   useEffect(() => {
     if (!client) return;
     let active = true;

@@ -67,7 +67,7 @@ test('edits and round-trips native confirmation timers and Terminate End Events'
   const invalid = xml.replace('"PT31S"', '"PT0S"').replace('attachedToRef="confirmation"', 'attachedToRef="start"');
   await openXml(page, 'invalid-confirmation', invalid);
   await expect(findings.getByRole('button', { name: /positive ISO 8601 duration.*reminderTimer/ })).toBeVisible();
-  await expect(findings.getByRole('button', { name: /Attach the timer to a User Task or an embedded Sub-Process/ })).toBeVisible();
+  await expect(findings.getByRole('button', { name: /Attach the timer to a User Task, embedded Sub-Process or Call Activity/ })).toBeVisible();
 });
 
 test('creates a native intermediate timer from the palette', async ({ page }) => {

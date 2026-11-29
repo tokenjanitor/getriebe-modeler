@@ -70,11 +70,19 @@ retains the standard Multi-Instance marker, collection associations and
 resource binding. The connected server must advertise
 `parallel-multi-instance`.
 
-Select a User Task or embedded Sub-Process and choose **Add deadline** to
+Add a native **Call Activity** from the palette or replacement menu. With a
+connected server, choose a startable **Target model** and map its input and
+output ports to local fields of the same type. Offline, enter the target
+namespace, process ID and import location, then declare and map the ports.
+Choose **Save call activity** and export BPMN. The server validates the target
+and selects its version at deployment. An online selection proposes
+`<process-id>.bpmn` as the import location, which you can edit.
+
+Select a User Task, embedded Sub-Process or Call Activity and choose **Add deadline** to
 attach an interrupting Boundary Timer. Edit its duration in Getriebe
 properties, then connect its outgoing timeout path. The connected profile
 must support the host, `boundary-timer` and `expressions`. A Sub-Process
-also requires `subprocess-boundary-timer`.
+and Call Activity also require `subprocess-boundary-timer`.
 
 Use **Create intermediate timer** to add a wait with one incoming and one
 outgoing Sequence Flow. Set the duration in Getriebe properties. Inside an
@@ -102,6 +110,10 @@ cause and other keyboard configurations were not established. The MVP accepts
 that observed limitation.
 
 ## Server connection
+
+The Call Activity browser test authors both online and offline models, reopens
+their exported BPMN, and runs both against the connected Effect server. Filter
+to it with `npm run test:integration -- test/call-activity.spec.ts`.
 
 The deadline browser case in `npm run test:integration` also requires
 `GETRIEBE_DEADLINE_EXAMPLES` (the directory with the two server BPMN
