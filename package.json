@@ -20,6 +20,7 @@
     "@base-ui/react": "1.9.0",
     "bpmn-js": "18.33.1",
     "bpmn-js-properties-panel": "5.65.4",
+    "dmn-js": "18.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

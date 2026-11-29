@@ -1,6 +1,7 @@
 import { copyFile, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
+import { editDecisionInputs, exportDiagram, openDecision } from './decision';
 import { selectFlow } from './diagram';
 
 test.skip(process.env.GETRIEBE_INTEGRATION !== '1', 'Requires an isolated configured Getriebe server');
@@ -406,4 +407,66 @@ test('validates and deploys the exported embedded review with the live profile',
   await page.getByRole('button', { name: 'Validate and deploy' }).click();
   expect((await deployed).status()).toBe(201);
   await expect(page.getByRole('heading', { name: 'Validation: deployable' })).toBeVisible();
+});
+
+const decisionExample = process.env.GETRIEBE_DECISION_EXAMPLE;
+
+test('deploys the reopened decision-table export and uses the edited 12000 threshold', async ({ page, browser }) => {
+  test.skip(!decisionExample, 'Requires the isolated server and the combined order approval fixture');
+  await page.goto('/');
+  await page.getByLabel('Username').fill('admin');
+  await page.getByLabel('Password').fill('admin');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText(/^Live profile from/)).toBeVisible();
+  for (const key of ['budget-reviewer', 'purchasing-reviewer', 'compliance-reviewer', 'senior-reviewer']) {
+    const reply = await post(page, '/roles', { key, name: key });
+    expect([201, 409], await reply.text()).toContain(reply.status());
+  }
+
+  await page.locator('input[type=file]').setInputFiles(decisionExample!);
+  await expect(page.locator('.document')).toContainText('order-approval-with-reviews-and-deadline');
+  await editDecisionInputs(page, ['< 10000', '> 10000']);
+  await page.getByRole('button', { name: 'Validate', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Validation: not deployable' })).toBeVisible();
+  await expect(page.locator('.report').getByText(/Rule extendedReviews: Coverage has a gap/)).toBeVisible();
+
+  await editDecisionInputs(page, ['< 12000', '>= 12000']);
+  const exported = await exportDiagram(page);
+  const exportPath = process.env.GETRIEBE_DECISION_EXPORT;
+  if (exportPath) await writeFile(exportPath, exported);
+  await page.locator('input[type=file]').setInputFiles({ name: 'decision-threshold-12000.bpmn', mimeType: 'application/xml', buffer: Buffer.from(exported) });
+  await expect(page.locator('.document')).toHaveText('decision-threshold-12000');
+  const dialog = await openDecision(page);
+  await expect(dialog.locator('tbody td.input-cell').first()).toContainText('< 12000');
+  await expect(dialog.locator('tbody td.input-cell').last()).toContainText('>= 12000');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  const pending = page.waitForResponse(response => response.url().endsWith('/api/v1/deployments') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Validate and deploy' }).click();
+  const deployed = await pending;
+  expect(deployed.status(), await deployed.text()).toBe(201);
+  const { modelId, versionId } = await deployed.json() as { modelId: string; versionId: string };
+
+  const requester = await browser.newPage();
+  try {
+    const origin = new URL(page.url()).origin;
+    await requester.goto(origin);
+    await requester.getByLabel('Username').fill('requester');
+    await requester.getByLabel('Password').fill('requester');
+    await requester.getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect(requester.getByText(/^Connected to/)).toBeVisible();
+    const started = await post(requester, '/models/' + modelId + '/instances', { versionId, data: { amount: '11000' } });
+    expect(started.status(), await started.text()).toBe(201);
+    const { id } = await started.json() as { id: string };
+    const detail = await requester.request.get(`${origin}/api/v1/instances/${id}`);
+    expect(detail.ok(), await detail.text()).toBe(true);
+    const instance = await detail.json() as {
+      decisionHistory: { ruleId: string }[];
+      userTasks: { multiInstance: { item: string; index: number } }[];
+    };
+    expect(instance.decisionHistory.map(({ ruleId }) => ruleId)).toEqual(['standardReviews']);
+    expect(instance.userTasks.map(({ multiInstance }) => multiInstance).sort((a, b) => a.index - b.index).map(({ item }) => item)).toEqual(['budget', 'einkauf']);
+  } finally {
+    await requester.close();
+  }
 });

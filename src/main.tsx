@@ -10,6 +10,7 @@ import { createProfileModule, defaultFeatures } from './profile';
 import { DomainPanel } from './domain';
 import { expressionLanguage, getriebeExtension } from './extension';
 import { Connection } from './connection';
+import { businessRuleTask, decisionCapability } from './decision-table';
 import { deadlineFeatures, inspectDeadline, type TimerElement } from './deadline';
 import { prepareBpmnImport } from './bpmn-import';
 import { isSubProcess, scopedElements, visibleFields } from './scopes';
@@ -38,7 +39,7 @@ function checkScopeElement(element: Semantic, scope: Semantic): string | undefin
     if (!sourceRef || !targetRef || !members.includes(sourceRef) || !members.includes(targetRef))
       return 'A Sequence Flow must connect nodes in the same scope.';
   }
-  if (element.$type === 'bpmn:UserTask' || element.$type === 'bpmn:ServiceTask') {
+  if (element.$type === 'bpmn:UserTask' || element.$type === 'bpmn:ServiceTask' || element.$type === businessRuleTask) {
     const fields = new Set(visibleFields(scope));
     if (element.dataInputAssociations?.some(({ sourceRef }) => sourceRef?.length !== 1 || !sourceRef[0] || !fields.has(sourceRef[0]))
         || element.dataOutputAssociations?.some(({ targetRef }) => !targetRef || !fields.has(targetRef)))
@@ -111,7 +112,7 @@ function App() {
     const inspect = () => {
       const registry = instance.get('elementRegistry') as { get(id: string): DiagramElement | undefined };
       const definitions = instance.getDefinitions() as Semantic | undefined;
-      const capability: Record<string, string> = { 'bpmn:StartEvent': 'sequence', 'bpmn:EndEvent': 'sequence', 'bpmn:SequenceFlow': 'sequence', 'bpmn:UserTask': 'user-task', 'bpmn:ServiceTask': 'service-task', 'bpmn:ExclusiveGateway': 'xor', 'bpmn:ParallelGateway': 'and', 'bpmn:DataObject': 'typed-data', 'bpmn:Property': 'typed-data', 'bpmn:SubProcess': 'embedded-subprocess' };
+      const capability: Record<string, string> = { 'bpmn:StartEvent': 'sequence', 'bpmn:EndEvent': 'sequence', 'bpmn:SequenceFlow': 'sequence', 'bpmn:UserTask': 'user-task', 'bpmn:ServiceTask': 'service-task', [businessRuleTask]: decisionCapability, 'bpmn:ExclusiveGateway': 'xor', 'bpmn:ParallelGateway': 'and', 'bpmn:DataObject': 'typed-data', 'bpmn:Property': 'typed-data', 'bpmn:SubProcess': 'embedded-subprocess' };
       const nodes = (definitions?.rootElements ?? []).filter(element => element.$type === 'bpmn:Process').flatMap(process => [...scopedElements(process)]);
       setFindings(nodes.flatMap(({ element, scope }) => {
         const type = element.$type;
@@ -125,10 +126,10 @@ function App() {
         const eventWithDefinition = ['bpmn:StartEvent', 'bpmn:EndEvent'].includes(type) && (element.eventDefinitions?.length ?? 0) > 0;
         const loopType = element.loopCharacteristics?.$type;
         const multi = loopType === parallelLoopType ? element.loopCharacteristics : undefined;
-        const unsupportedLoop = loopType && loopType !== 'bpmn:StandardLoopCharacteristics'
+        const unsupportedLoop = loopType && (type === businessRuleTask || (loopType !== 'bpmn:StandardLoopCharacteristics'
           && (!multi || type !== 'bpmn:UserTask' || multi.isSequential || (multi.behavior ?? 'All') !== 'All'
             || multi.loopCardinality !== undefined || multi.completionCondition !== undefined
-            || !multi.loopDataInputRef || !multi.loopDataOutputRef || !multi.inputDataItem || !multi.outputDataItem);
+            || !multi.loopDataInputRef || !multi.loopDataOutputRef || !multi.inputDataItem || !multi.outputDataItem)));
         const missing = [...new Set([capability[type], loopType === 'bpmn:StandardLoopCharacteristics' ? 'activity-loop' : undefined, ...(multi ? parallelReviewFeatures : []), element.conditionExpression ? 'expressions' : undefined, element.resources?.some(resource => resource.$type === 'bpmn:HumanPerformer') ? 'personal-assignment' : undefined])].filter((feature): feature is string => !!feature && !profile.current.features.has(feature));
         if (!scopeFinding && capability[type] && !eventWithDefinition && !unsupportedLoop && missing.length === 0) return [];
         const elementId = element.id ?? '(no ID)';

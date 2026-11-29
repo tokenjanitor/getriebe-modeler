@@ -39,3 +39,15 @@ button { font: inherit; cursor: pointer; }
 .domain .default-path { display: flex; align-items: center; gap: .4rem; }
 .domain .default-path input { width: auto; margin: 0; }
 .domain textarea { display: block; width: 100%; min-height: 4rem; margin-top: .25rem; padding: .4rem; font: inherit; resize: vertical; }
+
+.workspace:has(.decision-dialog[open]) .editor > .canvas { visibility: hidden; }
+.decision-dialog { width: min(72rem, calc(100vw - 2rem)); height: min(42rem, calc(100dvh - 2rem)); padding: 0; border: 1px solid #a1bbc0; border-radius: .35rem; color: #21323a; background: #fff; }
+.decision-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.decision-dialog::backdrop { background: rgba(23, 59, 75, .46); }
+.decision-dialog > header { padding: .75rem 1rem; background: #e2ebed; border-bottom: 1px solid #c9d5d7; }
+.decision-dialog h2 { margin: 0; font-size: 1rem; }
+.decision-canvas { position: relative; min-height: 0; }
+.decision-dialog > footer { display: flex; align-items: center; justify-content: flex-end; gap: .6rem; padding: .7rem 1rem; border-top: 1px solid #c9d5d7; }
+.decision-dialog > footer span { flex: 1; font-size: .875rem; }
+.decision-dialog > footer button { padding: .45rem .8rem; border: 1px solid #a1bbc0; border-radius: .25rem; background: #fff; color: inherit; }
+.decision-dialog > footer button:last-child:not(:disabled) { background: #173b4b; border-color: #173b4b; color: #fff; }

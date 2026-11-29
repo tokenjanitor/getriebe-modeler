@@ -18,10 +18,17 @@ For local modeling, run `npm run dev` and open the address printed by Vite.
 | `npm run lint` | Run the configured Biome correctness and suspicious-code rules. |
 | `npm run format` | Apply Biome formatting to project source, tests, and configuration. |
 
-The editor uses bpmn-js and its properties panel. The bpmn.io attribution must remain fully visible; see the installed bpmn-js license.
+The editor uses bpmn-js and its properties panel, and the native dmn-js decision table. The bpmn.io attribution must remain fully visible in both views. See the installed bpmn-js and dmn-js licenses.
 
 Run `npm run test:install` once before testing in a fresh environment, then
 use `npm test` for the browser tests. It checks that the editor, properties panel and bpmn.io attribution are visible. See [third-party licenses](THIRD-PARTY.md) before distributing a build.
+
+Select a Business Rule Task and choose **Edit decision table**. **Apply**
+updates that task's embedded DMN. BPMN undo and redo include the table change,
+and **Export BPMN** saves the table with its data bindings. For a new task,
+add a decimal input and string-list output through the task mappings, then
+open the Unique table template. **Validate** checks the table and its port
+bindings on the connected Effect server.
 
 The project's own code is licensed under MIT OR Apache-2.0. Third-party
 components retain their own licenses and conditions; see
