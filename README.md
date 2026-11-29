@@ -214,3 +214,26 @@ The workspace resolves `@getriebe` development packages through the configured
 Google Artifact Registry. Authenticate with `npm run registry:auth` after setting
 up Google Application Default Credentials. The helper writes short-lived
 credentials to the user's npm configuration. Run it again when they expire.
+
+## BPMN messages
+
+Open one BPMN diagram and its referenced XSD files together. You can also
+open an XSD file separately to attach it to the current diagram. Select a
+Message Start Event, Send Task or Message Catch Event to choose its
+versioned message and map scalar payload fields to compatible process
+fields. Use **Add message** to create a Message, its ItemDefinition and an
+import from an attached XSD type.
+
+Connect the Send Task and its reply event to the same external participant
+using native Message Flows. On the Send Task, open **Correlation** to select
+the reply event and one required string field from each message. Saving
+creates the CorrelationKey and the Conversation grouping the exchanges.
+An Event-Based Gateway can select either the message or a timer.
+
+Connected validation and deployment send BPMN and XSD together. Loading a
+deployed version restores its XSD files. Use **Export BPMN** for the diagram
+and **XSD files** for the schemas. Reopen them together to continue offline.
+
+The browser fixture in `test/fixtures/message-order.bpmn` demonstrates the
+three message elements, correlation and a timeout. Use it with
+`purchase-request.xsd` and `purchase-order-messages.xsd` in the same folder.

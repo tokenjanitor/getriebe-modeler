@@ -15,7 +15,9 @@ import { Connection } from './connection';
 import { businessRuleTask, decisionCapability } from './decision-table';
 import { inspectTimer, isTerminateEnd, terminateCapability, timerFeatures, type TimerElement } from './deadline';
 import { errorDefinition, errorFeatures, inspectErrorEvent, type ErrorElement } from './error-event';
-import { prepareBpmnImport } from './bpmn-import';
+import { inspectMessage, messageCapability, type MessageElement } from './message-editor';
+import { attachSchemas, type SchemaFiles, schemaLocations } from './message-schema';
+import { prepareBpmnExport, prepareBpmnImport } from './bpmn-import';
 import { isSubProcess, scopedElements, visibleFields } from './scopes';
 import { scriptLanguages, scriptTask } from './script-task';
 import { parallelLoopType, parallelReviewFeatures } from './parallel-review';
@@ -87,6 +89,9 @@ function App() {
   const [changed, setChanged] = useState(false);
   const [error, setError] = useState('');
   const [name, setName] = useState('Untitled');
+  const [schemaFiles, setSchemaFiles] = useState<SchemaFiles>({});
+  const currentSchemas = useRef<SchemaFiles>({});
+  function replaceSchemas(files: SchemaFiles) { currentSchemas.current = files; setSchemaFiles(files); refreshFindings.current(); }
   const [busy, setBusy] = useState(false);
   const operationActive = useRef(false);
   const [profileLabel, setProfileLabel] = useState('Bundled default profile');
@@ -114,12 +119,12 @@ function App() {
       (current.get('palette') as { _update(): void })._update();
     }
   }
-  async function getXml(): Promise<string> { const result = await modeler.current?.saveXML({ format: true }); if (!result?.xml) throw new Error('No BPMN XML is available.'); return result.xml; }
-  async function replaceXml(xml: string, label: string): Promise<boolean> {
+  async function getXml(): Promise<string> { const result = await modeler.current?.saveXML({ format: true }); if (!result?.xml) throw new Error('No BPMN XML is available.'); return prepareBpmnExport(result.xml); }
+  async function replaceXml(xml: string, label: string, files: SchemaFiles): Promise<boolean> {
     if (!modeler.current || !mayReplace()) return false;
     const previous = await getXml(); ready.current = false;
-    try { await modeler.current.importXML(prepareBpmnImport(xml)); setName(label); setDirty(true); return true; }
-    catch (error) { await modeler.current.importXML(previous); throw error; }
+    try { await modeler.current.importXML(prepareBpmnImport(xml)); setName(label); replaceSchemas(files); setDirty(true); return true; }
+    catch (error) { await modeler.current.importXML(prepareBpmnImport(previous)); throw error; }
     finally { ready.current = true; }
   }
   function prepareNew(instance: BpmnModeler) {
@@ -141,6 +146,15 @@ function App() {
       const nodes = (definitions?.rootElements ?? []).filter(element => element.$type === 'bpmn:Process').flatMap(process => [...scopedElements(process)]);
       setFindings(nodes.flatMap(({ element, scope }) => {
         const type = element.$type;
+        const messageFeature = messageCapability(element as MessageElement);
+        if (messageFeature && definitions) {
+          const message = !profile.current.features.has(messageFeature)
+            ? `Required capability unavailable: ${messageFeature}.`
+            : inspectMessage(element as MessageElement, scope as MessageElement, definitions as MessageElement,
+                currentSchemas.current, visibleFields(scope) as MessageElement[]);
+          const elementId = element.id ?? '(no ID)';
+          return message === undefined ? [] : [{ id: elementId, message, selectable: !!element.id && !!registry.get(element.id) }];
+        }
         if (errorDefinition(element)) {
           const missing = errorFeatures(element).filter(feature => !profile.current.features.has(feature));
           const message = missing.length ? `Required capability unavailable: ${missing.join(', ')}.` : inspectErrorEvent(element, scope.flowElements ?? [], definitions?.rootElements ?? []);
@@ -197,24 +211,39 @@ function App() {
     if (!finish) return;
     setError('');
     ready.current = false;
-    try { await modeler.current.createDiagram(); prepareNew(modeler.current); setName('Untitled'); setDirty(false); }
+    try { await modeler.current.createDiagram(); prepareNew(modeler.current); setName('Untitled'); replaceSchemas({}); setDirty(false); }
     catch (reason) { setError(`Could not create diagram: ${String(reason)}`); }
     finally { ready.current = true; finish(); }
   }
-  async function openFile(selected: File | undefined) {
-    if (!selected || !modeler.current || operationActive.current || !mayReplace()) return;
+  async function openFiles(selected: readonly File[]) {
+    const schemas = selected.filter(file => /\.xsd$/i.test(file.name));
+    const diagrams = selected.filter(file => !schemas.includes(file));
+    if (selected.length === 0 || !modeler.current || operationActive.current) return;
+    if (diagrams.length > 1) { setError('Open one BPMN diagram at a time with its XSD files.'); return; }
+    const diagram = diagrams[0];
+    if (diagram && !mayReplace()) return;
     const finish = beginOperation();
     if (!finish) return;
     setError('');
     try {
-      const xml = await selected.text();
+      const xml = diagram ? await diagram.text() : await getXml();
+      const attached = await attachSchemas(schemas, schemaLocations(xml));
+      if (!diagram) { replaceSchemas({ ...currentSchemas.current, ...attached }); return; }
       const previous = await modeler.current.saveXML({ format: true });
       ready.current = false;
       try { await modeler.current.importXML(prepareBpmnImport(xml)); }
       catch (reason) { if (previous.xml) await modeler.current.importXML(previous.xml); throw reason; }
-      setName(selected.name.replace(/\.bpmn$/i, '')); setDirty(false);
+      setName(diagram.name.replace(/\.bpmn$/i, '')); replaceSchemas(attached); setDirty(false);
     } catch (reason) { setError(`Could not open file: ${String(reason)}`); }
     finally { ready.current = true; finish(); }
+  }
+  function downloadXml(xml: string, fileName: string) {
+    const url = URL.createObjectURL(new Blob([xml], { type: 'application/xml' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    link.click();
+    URL.revokeObjectURL(url);
   }
   async function exportFile() {
     if (!modeler.current) return;
@@ -225,12 +254,14 @@ function App() {
       const exportRevision = revision.current;
       const result = await modeler.current.saveXML({ format: true });
       if (!result.xml) throw new Error('No BPMN XML was returned.');
-      const url = URL.createObjectURL(new Blob([result.xml], { type: 'application/xml' }));
-      const link = document.createElement('a'); link.href = url; link.download = `${name || 'diagram'}.bpmn`; link.click();
-      URL.revokeObjectURL(url); if (revision.current === exportRevision) setDirty(false);
+      downloadXml(prepareBpmnExport(result.xml), `${name || 'diagram'}.bpmn`);
+      if (revision.current === exportRevision) setDirty(false);
     } catch (reason) { setError(`Could not export file: ${String(reason)}`); }
     finally { finish(); }
   }
-  return <main className="workspace"><header className="bar"><div><strong>Getriebe</strong><span className="product">Modeler</span></div><span className="document">{name}{changed ? ' • Unsaved changes' : ''}</span><Button disabled={busy || !editor} onClick={() => void newDiagram()}>New</Button><Button disabled={busy || !editor} onClick={() => file.current?.click()}>Open</Button><input ref={file} type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden onChange={event => { const selected = event.target.files?.[0]; event.target.value = ''; void openFile(selected); }}/><Button disabled={busy || !editor} onClick={() => void exportFile()}>Export BPMN</Button><Button disabled={busy || !editor || !history.undo} onClick={() => (modeler.current?.get('commandStack') as { undo(): void } | undefined)?.undo()}>Undo</Button><Button disabled={busy || !editor || !history.redo} onClick={() => (modeler.current?.get('commandStack') as { redo(): void } | undefined)?.redo()}>Redo</Button></header>{editor && <Connection modeler={editor} applyProfile={applyProfile} getXml={getXml} replaceXml={replaceXml} busy={busy} beginOperation={beginOperation} onRegistryChange={setConnectedRegistry}/>}<div className="editor" inert={busy || !editor}><div className="canvas" ref={canvas} aria-label="BPMN diagram"/><aside className="properties" aria-label="Properties">{editor && <DomainPanel modeler={editor} features={profile.current.features} connectedRegistry={connectedRegistry}/>}<div ref={panel}/></aside></div><section className="findings" aria-label="Profile findings"><strong>{profileLabel}</strong><span>Local checks are incomplete. Validate with a server before deployment.</span>{findings.map(finding => finding.selectable ? <button key={finding.id} disabled={busy} onClick={() => { const registry = modeler.current?.get('elementRegistry') as { get(id: string): DiagramElement | undefined } | undefined; const target = registry?.get(finding.id); if (target && modeler.current) { (modeler.current.get('canvas') as { scrollToElement(element: DiagramElement): void }).scrollToElement(target); (modeler.current.get('selection') as { select(element: DiagramElement): void }).select(target); } }}>{finding.message} ({finding.id})</button> : <span key={finding.id}>{finding.message} ({finding.id}; no diagram element)</span>)}</section>{error && <p role="alert">{error}</p>}</main>;
+  return <main className="workspace"><header className="bar"><div><strong>Getriebe</strong><span className="product">Modeler</span></div><span className="document">{name}{changed ? ' • Unsaved changes' : ''}</span><Button disabled={busy || !editor} onClick={() => void newDiagram()}>New</Button><Button disabled={busy || !editor} onClick={() => file.current?.click()}>Open</Button><input ref={file} type="file" accept=".bpmn,.xml,.xsd,application/xml,text/xml" multiple hidden onChange={event => { const selected = [...(event.target.files ?? [])]; event.target.value = ''; void openFiles(selected); }}/><Button disabled={busy || !editor} onClick={() => void exportFile()}>Export BPMN</Button>{Object.entries(schemaFiles).length > 0 && <details className="schema-downloads"><summary>XSD files</summary><ul>
+      {Object.entries(schemaFiles).map(([location, xml]) => <li key={location}><button type="button" disabled={busy}
+        onClick={() => downloadXml(xml, location.split('/').at(-1) ?? location)}>{location}</button></li>)}
+    </ul></details>}<Button disabled={busy || !editor || !history.undo} onClick={() => (modeler.current?.get('commandStack') as { undo(): void } | undefined)?.undo()}>Undo</Button><Button disabled={busy || !editor || !history.redo} onClick={() => (modeler.current?.get('commandStack') as { redo(): void } | undefined)?.redo()}>Redo</Button></header>{editor && <Connection modeler={editor} applyProfile={applyProfile} getXml={getXml} replaceXml={replaceXml} schemaFiles={schemaFiles} busy={busy} beginOperation={beginOperation} onRegistryChange={setConnectedRegistry}/>}<div className="editor" inert={busy || !editor}><div className="canvas" ref={canvas} aria-label="BPMN diagram"/><aside className="properties" aria-label="Properties">{editor && <DomainPanel modeler={editor} features={profile.current.features} connectedRegistry={connectedRegistry} schemaFiles={schemaFiles}/>}<div ref={panel}/></aside></div><section className="findings" aria-label="Profile findings"><strong>{profileLabel}</strong><span>Local checks are incomplete. Validate with a server before deployment.</span>{findings.map(finding => finding.selectable ? <button key={finding.id} disabled={busy} onClick={() => { const registry = modeler.current?.get('elementRegistry') as { get(id: string): DiagramElement | undefined } | undefined; const target = registry?.get(finding.id); if (target && modeler.current) { (modeler.current.get('canvas') as { scrollToElement(element: DiagramElement): void }).scrollToElement(target); (modeler.current.get('selection') as { select(element: DiagramElement): void }).select(target); } }}>{finding.message} ({finding.id})</button> : <span key={finding.id}>{finding.message} ({finding.id}; no diagram element)</span>)}</section>{error && <p role="alert">{error}</p>}</main>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

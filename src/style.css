@@ -53,3 +53,33 @@ button { font: inherit; cursor: pointer; }
 .decision-dialog > footer span { flex: 1; font-size: .875rem; }
 .decision-dialog > footer button { padding: .45rem .8rem; border: 1px solid #a1bbc0; border-radius: .25rem; background: #fff; color: inherit; }
 .decision-dialog > footer button:last-child:not(:disabled) { background: #173b4b; border-color: #173b4b; color: #fff; }
+
+.qualified-message {
+  overflow-wrap: anywhere;
+}
+
+.domain small {
+  color: var(--muted, #4b5662);
+  font-weight: normal;
+}
+
+.schema-downloads {
+  position: relative;
+  white-space: nowrap;
+}
+
+.schema-downloads ul {
+  position: absolute;
+  z-index: 10;
+  list-style: none;
+  margin: .3rem 0 0;
+  padding: .3rem;
+  background: white;
+  border: 1px solid #c6ced6;
+}
+
+.schema-downloads button {
+  display: block;
+  width: 100%;
+  text-align: left;
+}

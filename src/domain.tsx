@@ -3,6 +3,8 @@ import type BpmnModeler from 'bpmn-js/lib/Modeler';
 import { CallActivityEditor } from './call-editor';
 import { bpmnNamespace, callActivity, callCapability, callDraft, type CallDraft, elementNamespace, type PortDirection, type CallPort } from './call-reference';
 import { fieldTypes, itemKind, xsdNamespace } from './item-types';
+import { MessageEditor, type MessageElement, eventBasedGateway, messageCapability } from './message-editor';
+import type { SchemaFiles } from './message-schema';
 import type { ConnectedRegistry } from './server';
 import { deadlineFeatures, durationText, initialDuration, invalidDuration, timerDefinition, timerFeatures, type TimerElement, validDuration } from './deadline';
 import { businessRuleTask, decisionCapability, decisionExtensionType, decisionTemplate, DecisionTableDialog } from './decision-table';
@@ -45,7 +47,7 @@ function id(prefix: string): string { return `${prefix}_${crypto.randomUUID().re
 function validId(value: string): boolean { return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value); }
 function parent(child: Obj, container: Obj): Obj { child.$parent = container; return child; }
 
-export function DomainPanel({ modeler, features, connectedRegistry }: { modeler: BpmnModeler; features: Set<string>; connectedRegistry: ConnectedRegistry | undefined }) {
+export function DomainPanel({ modeler, features, connectedRegistry, schemaFiles }: { modeler: BpmnModeler; features: Set<string>; connectedRegistry: ConnectedRegistry | undefined; schemaFiles: SchemaFiles }) {
   const [, render] = useState(0);
   const [fieldName, setFieldName] = useState('');
   const [fieldType, setFieldType] = useState('string');
@@ -69,6 +71,7 @@ export function DomainPanel({ modeler, features, connectedRegistry }: { modeler:
   const definitions = activeDefinitions;
   const local = isSubProcess(scope);
   const flow = current?.businessObject;
+  const messageFeature = messageCapability(flow as MessageElement | undefined);
   const gateway = current?.source?.businessObject;
   const xorPath = flow?.$type === 'bpmn:SequenceFlow' && gateway?.$type === 'bpmn:ExclusiveGateway'
     && (scope.flowElements?.filter(element => element.$type === 'bpmn:SequenceFlow'
@@ -454,6 +457,15 @@ export function DomainPanel({ modeler, features, connectedRegistry }: { modeler:
   return <section className="domain"><h2>Getriebe properties</h2>
     <details open><summary>{local ? `Local fields (${scope.name ?? scope.id})` : 'Process fields'}</summary><fieldset disabled={!features.has('typed-data')}><ul>{editableFields.map(field => <li key={field.id}><label>Field ID <input defaultValue={field.id} key={field.id} onBlur={event => { const value = event.target.value; if (value === field.id) return; if (!validId(value) || existing.has(value) || !!factory.ids.assigned(value)) { event.target.value = field.id ?? ''; setError('Choose a unique field ID starting with a letter or underscore.'); return; } renameField(field, value); }}/></label><label>Field type <select value={itemKind(field.itemSubjectRef) ?? ''} onChange={event => changeType(field, event.target.value)}><option value="" disabled>Unknown type</option>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label></li>)}</ul><form onSubmit={addField}><label>Field ID <input value={fieldName} onChange={e => setFieldName(e.target.value)} /></label><label>Type <select value={fieldType} onChange={e => setFieldType(e.target.value)}>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label><button>Add field</button></form></fieldset></details>
     <details><summary>Roles</summary><fieldset disabled={!features.has('user-task')}><ul>{roles.map(role => <li key={role.id}>{role.id}</li>)}</ul><form onSubmit={addRole}><label>Role key <input value={roleName} onChange={e => setRoleName(e.target.value)} /></label><button>Add role</button></form></fieldset></details>
+    {messageFeature && current && flow?.$type !== eventBasedGateway && <MessageEditor
+      key={current.id}
+      modeler={modeler}
+      selected={current as unknown as { id: string; businessObject: MessageElement }}
+      definitions={definitions as MessageElement}
+      fields={fields as MessageElement[]}
+      files={schemaFiles}
+      enabled={features.has(messageFeature) && features.has('typed-data')}
+    />}
     {selectedCall && currentCall && <CallActivityEditor
       key={JSON.stringify([selectedCall.id, currentCall])}
       initial={currentCall}
@@ -537,6 +549,6 @@ export function DomainPanel({ modeler, features, connectedRegistry }: { modeler:
     {decision && <DecisionTableDialog initialXml={decision.xml} opener={decision.opener} onCancel={() => setDecision(undefined)} onApply={xml => saveDecision(decision.task, xml)} />}
     {task && <details open><summary>Selected task</summary>{task.businessObject.$type === 'bpmn:ServiceTask' && <label>Handler key <input disabled={!features.has('service-task')} key={task.id} defaultValue={String(task.businessObject.get?.('getriebe:handler') ?? task.businessObject['getriebe:handler'] ?? '')} onBlur={event => modeling.updateModdleProperties(task, task.businessObject, { 'getriebe:handler': event.target.value || undefined })}/></label>}{task.businessObject.$type === 'bpmn:UserTask' && !isParallelReview && <><label>Potential owner role <select disabled={!features.has('user-task')} value={selectedRole} onChange={e => setAssignment('role', e.target.value)}><option value="">None</option>{roles.map(role => <option key={role.id} value={role.id}>{role.id}</option>)}</select></label><label>Assigned person field <select disabled={!features.has('user-task') || !features.has('personal-assignment')} value={selectedPerson} onChange={e => setAssignment('person', e.target.value)}><option value="">None</option>{fields.filter(field => itemKind(field.itemSubjectRef) === 'string').map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></>}
     {(['input', 'output'] as const).filter(direction => !isParallelReview || direction === 'input').map(direction => <div key={direction}><strong>{direction === 'input' ? 'Inputs' : 'Outputs'}</strong><ul>{(direction === 'input' ? task.businessObject.dataInputAssociations : task.businessObject.dataOutputAssociations)?.map((association, index) => <li key={index}><label>{direction === 'input' ? association.targetRef?.name ?? association.targetRef?.id : association.sourceRef?.[0]?.name ?? association.sourceRef?.[0]?.id} maps to <select disabled={!features.has('typed-data')} value={(direction === 'input' ? association.sourceRef?.[0]?.id : association.targetRef?.id) ?? ''} onChange={event => changeMapping(direction, association, event.target.value)}><option value="" disabled>Unknown field</option>{fields.map(field => <option key={field.id} value={field.id} disabled={!canMap(direction, association, field)}>{field.id}</option>)}</select></label></li>)}</ul><label>Add {direction} mapping <select disabled={!features.has('typed-data') || (direction === 'output' && !!selectedScript?.businessObject.ioSpecification?.dataOutputs?.length)} value="" onChange={e => addMapping(direction, e.target.value)}><option value="">Choose a field</option>{fields.filter(field => (!isParallelReview || !field.itemSubjectRef?.isCollection) && (!ruleTask || itemKind(field.itemSubjectRef) === (direction === 'input' ? 'decimal' : 'string-list'))).map(field => <option key={field.id} value={field.id}>{field.id}</option>)}</select></label></div>)}</details>}
-    {!task && !xorPath && !selectedTimer && <p>Select a task, deadline or outgoing XOR path to edit its properties.</p>}{error && <p role="alert">{error}</p>}
+    {!task && !xorPath && !selectedTimer && !messageFeature && <p>Select a task, deadline or outgoing XOR path to edit its properties.</p>}{error && <p role="alert">{error}</p>}
   </section>;
 }

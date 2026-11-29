@@ -3,6 +3,7 @@ import { callActivity, callCapability } from './call-reference';
 import { businessRuleTask, decisionCapability } from './decision-table';
 import { intermediateTimerCapability, scopeDeadlineCapability, terminateCapability } from './deadline';
 import { errorCapability } from './error-event';
+import { correlatedMessageCapability, eventBasedCapability, eventBasedGateway, messageEventDefinition, messageStartCapability, sendTask } from './message-editor';
 import { isSubProcess } from './scopes';
 import { canModelScripts, expressionScript, scriptTask } from './script-task';
 
@@ -13,7 +14,7 @@ type Palette = { registerProvider(priority: number, provider: object): void };
 type ContextPad = { registerProvider(priority: number, provider: object): void };
 type Popup = { registerProvider(name: string, priority: number, provider: object): void };
 
-export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', intermediateTimerCapability, scopeDeadlineCapability, terminateCapability, 'parallel-multi-instance', 'embedded-subprocess', callCapability, errorCapability, decisionCapability, expressionScript.capability];
+export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', intermediateTimerCapability, scopeDeadlineCapability, terminateCapability, 'parallel-multi-instance', 'embedded-subprocess', callCapability, errorCapability, decisionCapability, expressionScript.capability, messageStartCapability, correlatedMessageCapability, eventBasedCapability];
 export type Profile = { features: Set<string> };
 
 export function createProfileModule(profile: Profile): ModuleDeclaration {
@@ -26,6 +27,7 @@ class PaletteFilter {
       if (profile.features.has('sequence')) { keep.add('create.start-event'); keep.add('create.end-event'); }
       if (profile.features.has('xor')) keep.add('create.exclusive-gateway');
       if (profile.features.has('embedded-subprocess')) keep.add('create.subprocess-expanded');
+      if (profile.features.has(correlatedMessageCapability)) keep.add('create.participant-expanded');
       const result = Object.fromEntries(Object.entries(entries).filter(([key]) => (!key.startsWith('create.') || keep.has(key)) && (key !== 'global-connect-tool' || profile.features.has('sequence'))));
       if (profile.features.has(intermediateTimerCapability) && profile.features.has('expressions')) {
         const start = (event: Event) => this.create.start(event, this.factory.createShape({
@@ -36,7 +38,17 @@ class PaletteFilter {
           title: 'Create intermediate timer', action: { click: start, dragstart: start },
         };
       }
+      for (const [feature, key, type, icon, title] of [
+        [messageStartCapability, 'message-start', 'bpmn:StartEvent', 'bpmn-icon-start-event-message', 'Create Message Start Event'],
+        [correlatedMessageCapability, 'message-catch', 'bpmn:IntermediateCatchEvent', 'bpmn-icon-intermediate-event-catch-message', 'Create Message Catch Event'],
+      ]) {
+        if (!profile.features.has(feature)) continue;
+        const start = (event: Event) => this.create.start(event, this.factory.createShape({ type, eventDefinitionType: messageEventDefinition }));
+        result[`create.${key}`] = { group: 'event', className: icon, title, action: { click: start, dragstart: start } };
+      }
       for (const [key, type, icon, title] of [
+        [correlatedMessageCapability, sendTask, 'bpmn-icon-send-task', 'Create Send Task'],
+        [eventBasedCapability, eventBasedGateway, 'bpmn-icon-gateway-eventbased', 'Create Event-Based Gateway'],
         ['user-task', 'bpmn:UserTask', 'bpmn-icon-user-task', 'Create user task'],
         ['service-task', 'bpmn:ServiceTask', 'bpmn-icon-service-task', 'Create service task'],
         [callCapability, callActivity, 'bpmn-icon-call-activity', 'Create call activity'],
@@ -65,6 +77,9 @@ class ReplaceFilter {
   getPopupMenuEntries(element: { businessObject?: { $parent?: { $type: string } } }) {
     const supported = new Set(['replace-with-user-task', 'replace-with-service-task', 'replace-with-rule-task', 'replace-with-script-task', 'replace-with-exclusive-gateway', 'replace-with-parallel-gateway', 'replace-with-none-start', 'replace-with-none-end', 'replace-with-subprocess', 'replace-with-collapsed-subprocess', 'replace-with-expanded-subprocess']);
     return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => {
+      if (key === 'replace-with-message-start') return !isSubProcess(element.businessObject?.$parent) && profile.features.has(messageStartCapability);
+      if (key === 'replace-with-message-intermediate-catch' || key === 'replace-with-send-task') return profile.features.has(correlatedMessageCapability);
+      if (key === 'replace-with-event-based-gateway') return profile.features.has(eventBasedCapability);
       if (key === 'replace-with-timer-intermediate-catch')
         return profile.features.has(intermediateTimerCapability) && profile.features.has('expressions');
       if (key === 'replace-with-call-activity') return profile.features.has(callCapability);

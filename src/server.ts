@@ -1,3 +1,4 @@
+import type { SchemaFiles } from "./message-schema";
 import { fieldTypes } from './item-types';
 
 export type Feature = { id: string; status: 'supported' | 'unsupported' };
@@ -62,8 +63,15 @@ export class ServerClient {
   async logout(): Promise<void> { await this.post('/logout'); }
   async checkSession(): Promise<void> { await this.request('/profile'); }
   async capabilities(): Promise<CapabilityReport> { return parseCapabilities(await this.request('/capabilities')); }
-  async validate(xml: string): Promise<Validation> { return parseValidation(await this.post('/model-validations', xml, 'application/xml')); }
-  async deploy(xml: string): Promise<Deployment> { const raw = object(await this.post('/deployments', xml, 'application/xml'), 'deployment'); if (typeof raw.versionNumber !== 'number') throw new Error('Invalid deployment version in server response'); return { modelId: text(raw.modelId, 'model ID'), versionId: text(raw.versionId, 'version ID'), versionNumber: raw.versionNumber, validation: parseValidation(raw.validation) }; }
+  private submit(path: string, bpmn: string, schemaFiles: SchemaFiles): Promise<unknown> {
+    return Object.keys(schemaFiles).length === 0
+      ? this.post(path, bpmn, 'application/xml')
+      : this.post(path, JSON.stringify({ bpmn, schemaFiles }), 'application/json');
+  }
+  async validate(xml: string, schemaFiles: SchemaFiles = {}): Promise<Validation> {
+    return parseValidation(await this.submit('/model-validations', xml, schemaFiles));
+  }
+  async deploy(xml: string, schemaFiles: SchemaFiles = {}): Promise<Deployment> { const raw = object(await this.submit('/deployments', xml, schemaFiles), 'deployment'); if (typeof raw.versionNumber !== 'number') throw new Error('Invalid deployment version in server response'); return { modelId: text(raw.modelId, 'model ID'), versionId: text(raw.versionId, 'version ID'), versionNumber: raw.versionNumber, validation: parseValidation(raw.validation) }; }
   private async pages(path: string): Promise<unknown[]> {
     const result: unknown[] = []; let cursor: string | undefined; const seen = new Set<string>();
     do { const params = new URLSearchParams({ limit: '100' }); if (cursor) params.set('cursor', cursor); const page = object(await this.request(`${path}?${params}`), 'page'); result.push(...array(page.items, 'page items')); cursor = page.nextCursor === undefined ? undefined : text(page.nextCursor, 'cursor'); if (cursor && seen.has(cursor)) throw new Error('Server returned a repeated cursor'); if (cursor) seen.add(cursor); } while (cursor);
@@ -83,6 +91,10 @@ export class ServerClient {
       return { name, kind };
     });
     return { inputs: read(ports.inputs), outputs: read(ports.outputs) };
+  }
+  async schemaFiles(id: string): Promise<SchemaFiles> {
+    const files = object(await this.request(`/model-versions/${encodeURIComponent(id)}/schema-files`), 'XSD files');
+    return Object.fromEntries(Object.entries(files).map(([name, value]) => [name, text(value, 'XSD file')]));
   }
   async version(id: string): Promise<string> { const result = await this.request(`/model-versions/${encodeURIComponent(id)}/bpmn`, {}, 'text'); return text(result, 'BPMN'); }
 }

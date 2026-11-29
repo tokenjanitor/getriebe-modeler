@@ -1,19 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type BpmnModeler from 'bpmn-js/lib/Modeler';
+import { type SchemaFiles, schemaLocations } from './message-schema';
 import { ServerClient, ServerError, readProfile, saveProfile, forgetProfile, type CapabilityReport, type ConnectedRegistry, type Model, type Validation, type Version } from './server';
 
 type Props = {
   modeler: BpmnModeler;
   applyProfile(report: CapabilityReport | undefined, label: string): void;
   getXml(): Promise<string>;
-  replaceXml(xml: string, name: string): Promise<boolean>;
+  replaceXml(xml: string, name: string, files: SchemaFiles): Promise<boolean>;
+  schemaFiles: SchemaFiles;
   busy: boolean;
   beginOperation(): (() => void) | undefined;
   onRegistryChange(registry: ConnectedRegistry | undefined): void;
 };
 type Element = { id: string; businessObject: { $type: string } };
 
-export function Connection({ modeler, applyProfile, getXml, replaceXml, busy, beginOperation, onRegistryChange }: Props) {
+export function Connection({ modeler, applyProfile, getXml, replaceXml, schemaFiles, busy, beginOperation, onRegistryChange }: Props) {
   const [path, setPath] = useState('/api/v1');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -54,6 +56,7 @@ export function Connection({ modeler, applyProfile, getXml, replaceXml, busy, be
       events.off('import.done', clearDocumentResult);
     };
   }, [modeler]);
+  useEffect(() => setReport(undefined), [schemaFiles]);
   function forgetCached() {
     try { const target = new ServerClient(path); forgetProfile(target.identity); applyProfile(undefined, 'Bundled default profile'); setMessage(`Forgot the cached profile for ${target.identity}.`); }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Invalid API path'); }
@@ -127,7 +130,7 @@ export function Connection({ modeler, applyProfile, getXml, replaceXml, busy, be
     await operation(async () => {
       setMessage('');
       try {
-        const result = await target.validate(await getXml());
+        const result = await target.validate(await getXml(), schemaFiles);
         setReport(result);
         setMessage(result.deployable ? 'Validation passed.' : 'Validation found blocking issues.');
       } catch (error) { failure(error, 'Validation', target); }
@@ -142,14 +145,14 @@ export function Connection({ modeler, applyProfile, getXml, replaceXml, busy, be
       let attempting = false;
       try {
         const xml = await getXml();
-        const validation = await target.validate(xml);
+        const validation = await target.validate(xml, schemaFiles);
         setReport(validation);
         if (!validation.deployable) {
           setMessage('Deployment stopped: validation found blocking issues.');
           return;
         }
         attempting = true;
-        const result = await target.deploy(xml);
+        const result = await target.deploy(xml, schemaFiles);
         setReport(result.validation);
 
         const [modelRefresh, versionRefresh] = await Promise.allSettled([
@@ -190,7 +193,8 @@ export function Connection({ modeler, applyProfile, getXml, replaceXml, busy, be
       setMessage('');
       try {
         const xml = await target.version(versionId);
-        if (await replaceXml(xml, `Server version ${versionId}`)) {
+        const files = schemaLocations(xml).length > 0 ? await target.schemaFiles(versionId) : {};
+        if (await replaceXml(xml, `Server version ${versionId}`, files)) {
           setReport(undefined);
           setMessage('Server version loaded. Export it to save a local file.');
         }

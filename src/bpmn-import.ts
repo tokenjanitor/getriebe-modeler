@@ -29,7 +29,10 @@ export function prepareBpmnImport(xml: string): string {
     return value;
   };
   for (const element of elements) {
-    for (const attribute of ['itemSubjectRef', 'parameterRef', ...(element.localName === 'resourceParameter' ? ['type'] : [])]) {
+    const attributeNames = ['itemSubjectRef', 'parameterRef', 'messageRef', 'itemRef', 'processRef'];
+    if (['resourceParameter', 'correlationProperty'].includes(element.localName)) attributeNames.push('type');
+    if (element.localName === 'messageFlow') attributeNames.push('sourceRef', 'targetRef');
+    for (const attribute of attributeNames) {
       const raw = element.getAttribute(attribute);
       if (!raw) continue;
       let normalized = localReference(raw, element);
@@ -52,14 +55,52 @@ export function prepareBpmnImport(xml: string): string {
       element.setAttribute(attribute, normalized);
       changed = true;
     }
-    if (['resourceRef', 'loopDataInputRef', 'loopDataOutputRef'].includes(element.localName)) {
+    if (['resourceRef', 'loopDataInputRef', 'loopDataOutputRef', 'messageFlowRef', 'participantRef', 'correlationPropertyRef'].includes(element.localName)) {
       const raw = element.textContent ?? '';
       const normalized = localReference(raw, element);
-      if (normalized !== raw) {
+      if (element.localName === 'messageFlowRef') {
+        const replacement = document.createElementNS(bpmn, element.prefix ? `${element.prefix}:messageFlowRefs` : 'messageFlowRefs');
+        replacement.textContent = normalized;
+        element.replaceWith(replacement);
+        changed = true;
+      } else if (normalized !== raw) {
         element.textContent = normalized;
         changed = true;
       }
     }
+  }
+  return changed ? new XMLSerializer().serializeToString(document) : xml;
+}
+
+export function prepareBpmnExport(xml: string): string {
+  if (!xml.includes('messageFlowRefs') && !xml.includes('correlationProperty')) return xml;
+  const document = new DOMParser().parseFromString(xml, 'application/xml');
+  const root = document.documentElement;
+  if (root.namespaceURI !== bpmn) return xml;
+  const items = new Map([...document.getElementsByTagNameNS(bpmn, 'itemDefinition')].map(item => [item.getAttribute('id'), item]));
+  let changed = false;
+  for (const element of [...document.getElementsByTagNameNS(bpmn, 'messageFlowRefs')]) {
+    const replacement = document.createElementNS(bpmn, element.prefix ? `${element.prefix}:messageFlowRef` : 'messageFlowRef');
+    replacement.textContent = element.textContent;
+    element.replaceWith(replacement);
+    changed = true;
+  }
+  for (const retrieval of [...document.getElementsByTagNameNS(bpmn, 'correlationPropertyRetrievalExpression')]) {
+    const path = [...retrieval.children].find(child => child.namespaceURI === bpmn && child.localName === 'formalExpression');
+    if (!path) continue;
+    const replacement = document.createElementNS(bpmn, path.prefix ? `${path.prefix}:messagePath` : 'messagePath');
+    for (const attribute of [...path.attributes]) replacement.setAttributeNS(attribute.namespaceURI, attribute.name, attribute.value);
+    replacement.textContent = path.textContent;
+    path.replaceWith(replacement);
+    changed = true;
+  }
+  for (const property of [...document.getElementsByTagNameNS(bpmn, 'correlationProperty')]) {
+    const item = items.get(property.getAttribute('type'));
+    const raw = item?.getAttribute('structureRef');
+    if (!item || !raw || qualifiedName(raw, item)?.namespace !== xsd) continue;
+    property.setAttributeNS(xmlns, 'xmlns:xs', xsd);
+    property.setAttribute('type', `xs:${qualifiedName(raw, item)?.local}`);
+    changed = true;
   }
   return changed ? new XMLSerializer().serializeToString(document) : xml;
 }
