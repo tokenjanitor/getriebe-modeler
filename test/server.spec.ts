@@ -126,6 +126,7 @@ test('falls back to the last known profile when the connected server becomes unr
 const examplesDirectory = process.env.GETRIEBE_DEADLINE_EXAMPLES;
 const worklistOrigin = process.env.GETRIEBE_WORKLIST_ORIGIN;
 const clockFile = process.env.GETRIEBE_TEST_CLOCK_FILE;
+const parallelExample = process.env.GETRIEBE_PARALLEL_EXAMPLE;
 
 async function setTime(path: string, time: number) {
   const pending = `${path}.next`;
@@ -234,5 +235,116 @@ test('runs the exported deadline examples from Modeler through the Worklist', as
     await expect(senior.locator('.host-a').getByRole('listitem').filter({ hasText: demoId! })).toContainText('seniorReview');
   } finally {
     await Promise.all([requester.close(), reviewer.close(), senior.close()]);
+  }
+});
+
+test('runs an exported order with parallel reviews and a separate deadline', async ({ page, browser }, info) => {
+  test.skip(!parallelExample || !worklistOrigin || !clockFile, 'Requires the combined model, Worklist origin and controllable server clock');
+  const now = 1_820_000_000_000;
+  await setTime(clockFile!, now);
+  await page.goto('/');
+  await page.getByLabel('Username').fill('admin');
+  await page.getByLabel('Password').fill('admin');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText(/^Live profile from/)).toBeVisible();
+  for (const [username, key] of [
+    ['budget', 'budget-reviewer'], ['einkauf', 'purchasing-reviewer'],
+    ['compliance', 'compliance-reviewer'], ['senior-reviewer', 'senior-reviewer'],
+  ]) {
+    const role = await post(page, '/roles', { key, name: key });
+    expect([201, 409], await role.text()).toContain(role.status());
+    const added = await post(page, '/users', { username, password: username, roles: [key] });
+    expect([201, 409], await added.text()).toContain(added.status());
+  }
+  await page.locator('input[type=file]').setInputFiles(parallelExample!);
+  const review = page.locator('.djs-shape[data-element-id="reviewOrder"]');
+  await expect(review.locator('[data-marker="parallel"]')).toHaveCount(1);
+  await review.click();
+  await expect(page.getByRole('combobox', { name: 'Input collection' })).toHaveValue('reviewKinds');
+  await expect(page.getByRole('combobox', { name: 'Role 3' })).toHaveValue('compliance-reviewer');
+  await expect(page.getByRole('button', { name: 'Add deadline' })).toHaveCount(0);
+  await page.locator('.djs-shape[data-element-id="confirmOrder"]').click();
+  await page.getByRole('button', { name: 'Edit deadline' }).click();
+  await expect(page.getByLabel('Duration', { exact: true })).toHaveValue('PT1M');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export BPMN' }).click();
+  const xml = await readFile((await (await download).path())!, 'utf8');
+  const exportFile = info.outputPath('combined-order-export.bpmn');
+  await writeFile(exportFile, xml);
+  if (process.env.GETRIEBE_PARALLEL_EXPORT) await writeFile(process.env.GETRIEBE_PARALLEL_EXPORT, xml);
+  await page.locator('input[type=file]').setInputFiles(exportFile);
+  await expect(page.locator('.document')).toHaveText('combined-order-export');
+  await expect(review.locator('[data-marker="parallel"]')).toHaveCount(1);
+  const response = page.waitForResponse(reply => reply.url().endsWith('/api/v1/deployments') && reply.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Validate and deploy' }).click();
+  const deployed = await response;
+  expect(deployed.status(), await deployed.text()).toBe(201);
+  const { modelId, versionId } = await deployed.json() as { modelId: string; versionId: string };
+
+  const pages = await Promise.all(Array.from({ length: 6 }, () => browser.newPage()));
+  const [requester, budget, purchasing, compliance, confirmer, senior] = pages as [Page, Page, Page, Page, Page, Page];
+  async function get(actor: Page, path: string) {
+    return actor.request.get(`${worklistOrigin}/api/v1${path}`);
+  }
+  async function details(id: string) {
+    const reply = await get(requester, `/instances/${id}`);
+    expect(reply.status(), await reply.text()).toBe(200);
+    return await reply.json() as { status: string; data: { reviewVotes?: boolean[]; amount: string }; userTasks: { id: string; bpmnElementId: string; multiInstance?: { roundId: string; item: string } }[] };
+  }
+  async function start(reviewKinds: string[]) {
+    const reply = await post(requester, `/models/${modelId}/instances`, { versionId, data: { amount: '125.5', reviewKinds } });
+    expect(reply.status(), await reply.text()).toBe(201);
+    return (await reply.json() as { id: string }).id;
+  }
+  async function perform(actor: Page, instance: string, element: string, title: string, result: object) {
+    const list = actor.locator('.host-a');
+    await list.getByRole('button', { name: 'Refresh' }).click();
+    const row = list.getByRole('listitem').filter({ hasText: instance }).filter({ has: actor.getByRole('heading', { name: title, exact: true }) });
+    await expect(row).toBeVisible();
+    await row.getByRole('button', { name: 'Claim' }).click();
+    await expect(row.getByRole('button', { name: 'Release' })).toBeVisible();
+    const current = await details(instance);
+    const task = current.userTasks.find(entry => entry.bpmnElementId === element &&
+      (entry.multiInstance === undefined || title === `${element} · ${entry.multiInstance.item}`));
+    expect(task).toBeDefined();
+    const read = await get(actor, `/tasks/${task!.id}`);
+    const { currentAttempt } = await read.json() as { currentAttempt: { id: string } };
+    const accepted = await post(actor, `/tasks/${task!.id}/complete`, { attemptId: currentAttempt.id, result });
+    expect(accepted.status(), await accepted.text()).toBe(200);
+  }
+
+  try {
+    await Promise.all(pages.map((actor, index) => signInToWorklist(actor, worklistOrigin!, ['requester', 'budget', 'einkauf', 'compliance', 'reviewer', 'senior-reviewer'][index]!)));
+    const two = await start(['budget', 'einkauf']);
+    await perform(purchasing, two, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: true });
+    expect((await details(two)).data.reviewVotes).toBeUndefined();
+    await perform(budget, two, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
+    expect((await details(two)).data.reviewVotes).toEqual([true, true]);
+    await perform(confirmer, two, 'confirmOrder', 'confirmOrder', {});
+    expect((await details(two)).status).toBe('completed');
+
+    const three = await start(['budget', 'einkauf', 'compliance']);
+    const firstRound = (await details(three)).userTasks[0]?.multiInstance?.roundId;
+    expect(firstRound).toBeTruthy();
+    await perform(compliance, three, 'reviewOrder', 'reviewOrder · compliance', { reviewVote: true });
+    await perform(purchasing, three, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: false });
+    expect((await details(three)).data.reviewVotes).toBeUndefined();
+    await perform(budget, three, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
+    expect((await details(three)).data.reviewVotes).toEqual([true, false, true]);
+    await perform(requester, three, 'reviseOrder', 'reviseOrder', { amount: '250' });
+    const next = await details(three);
+    expect(next.data.amount).toBe('250');
+    expect(next.userTasks).toHaveLength(3);
+    expect(next.userTasks.every(task => task.multiInstance?.roundId !== firstRound)).toBe(true);
+    await perform(budget, three, 'reviewOrder', 'reviewOrder · budget', { reviewVote: true });
+    await perform(compliance, three, 'reviewOrder', 'reviewOrder · compliance', { reviewVote: true });
+    await perform(purchasing, three, 'reviewOrder', 'reviewOrder · einkauf', { reviewVote: true });
+    expect((await details(three)).data.reviewVotes).toEqual([true, true, true]);
+    await setTime(clockFile!, now + 60_000);
+    await expect.poll(async () => (await details(three)).userTasks.map(task => task.bpmnElementId)).toEqual(['seniorSignoff']);
+    await perform(senior, three, 'seniorSignoff', 'seniorSignoff', {});
+    expect((await details(three)).status).toBe('completed');
+  } finally {
+    await Promise.all(pages.map(actor => actor.close()));
   }
 });

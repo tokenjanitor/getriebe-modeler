@@ -18,7 +18,7 @@ For local modeling, run `npm run dev` and open the address printed by Vite.
 | `npm run lint` | Run the configured Biome correctness and suspicious-code rules. |
 | `npm run format` | Apply Biome formatting to project source, tests, and configuration. |
 
-The editor uses bpmn-js and its properties panel. The bpmn.io attribution must remain fully visible; see the installed bpmn-js license. The current application is a development foundation and does not yet implement the Getriebe modeling profile or server integration.
+The editor uses bpmn-js and its properties panel. The bpmn.io attribution must remain fully visible; see the installed bpmn-js license.
 
 Run `npm run test:install` once before testing in a fresh environment, then
 use `npm test` for the browser tests. It checks that the editor, properties panel and bpmn.io attribution are visible. See [third-party licenses](THIRD-PARTY.md) before distributing a build.
@@ -36,12 +36,19 @@ fails, the editor attempts to restore the prior diagram.
 
 The bundled profile offers none start and end events, exclusive and parallel
 gateways, user and service tasks, and sequence flows. The Getriebe properties
-section can add and edit scalar process fields, define role keys, set a user
+section can add and edit typed process fields, define role keys, set a user
 task's potential owner and person field, configure a service handler, and add
 or change direct task mappings. Remapping keeps the port name and type and
 requires a matching field type. Each task output maps to a distinct field.
 Select an outgoing path of an XOR split to edit its condition or mark it as
 the default. Changing the default removes the condition from that path.
+
+For a parallel review, add string-list and boolean-list fields, declare the
+role keys, and choose the fields and local items in **Parallel review**.
+Map each review kind to a role and choose **Save parallel review**. Export
+retains the standard Multi-Instance marker, collection associations and
+resource binding. The connected server must advertise
+`parallel-multi-instance`.
 
 Select a User Task and choose **Add deadline** to attach an interrupting
 Boundary Timer. Edit its duration in Getriebe properties, then use the
@@ -75,6 +82,11 @@ The deadline browser case in `npm run test:integration` also requires
 examples), `GETRIEBE_WORKLIST_ORIGIN` (the Worklist embedding lab proxying
 the same server), and `GETRIEBE_TEST_CLOCK_FILE` (the disposable clock file
 used by the deadline test server). Use a fresh test-server database.
+For the combined parallel-review and deadline case, set
+`GETRIEBE_PARALLEL_EXAMPLE` to the server distribution's
+`apps/server/examples/order-approval-with-reviews-and-deadline.bpmn`.
+Use the same Worklist origin and clock settings. Filter to this case with
+`npm run test:integration -- --grep 'runs an exported order with parallel reviews'`.
 
 The modeler and API must be served from the same origin. Enter the API path
 (default `/api/v1`) and sign in. The browser owns the HttpOnly session cookie;
