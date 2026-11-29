@@ -197,8 +197,8 @@ export function Connection({ modeler, applyProfile, getXml, replaceXml, busy, be
     if (!id) return;
     const registry = modeler.get('elementRegistry') as { get(id: string): Element | undefined }; const element = registry.get(id);
     if (!element || element.businessObject.$type === 'bpmn:Process') return;
-    (modeler.get('selection') as { select(element: Element): void }).select(element);
     (modeler.get('canvas') as { scrollToElement(element: Element): void }).scrollToElement(element);
+    (modeler.get('selection') as { select(element: Element): void }).select(element);
   }
   function target(id: string | undefined): boolean { if (!id) return false; const element = (modeler.get('elementRegistry') as { get(id: string): Element | undefined }).get(id); return !!element && element.businessObject.$type !== 'bpmn:Process'; }
   return <section className="connection"><div className="connection-heading"><strong>Server</strong><span role="status">{status}</span></div>

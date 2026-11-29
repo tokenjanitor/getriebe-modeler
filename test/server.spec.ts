@@ -348,3 +348,39 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
     await Promise.all(pages.map(actor => actor.close()));
   }
 });
+
+test('validates and deploys the exported embedded review with the live profile', async ({ page }, info) => {
+  await page.goto('/');
+  await page.getByLabel('Username').fill('admin');
+  await page.getByLabel('Password').fill('admin');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText(/^Live profile from/)).toBeVisible();
+  await expect(page.locator('.djs-palette [data-action="create.subprocess-expanded"]')).toBeVisible();
+  const csrf = await page.request.get('/api/v1/session/csrf');
+  expect(csrf.ok()).toBe(true);
+  const { csrfToken } = await csrf.json() as { csrfToken: string };
+  for (const key of ['budget-reviewer', 'purchasing-reviewer']) {
+    const role = await page.request.post('/api/v1/roles', {
+      headers: { 'X-CSRF-Token': csrfToken },
+      data: { key, name: key },
+    });
+    expect([201, 409]).toContain(role.status());
+  }
+
+  await page.locator('input[type=file]').setInputFiles('test/fixtures/embedded-subprocess.bpmn');
+  await expect(page.locator('.document')).toHaveText('embedded-subprocess');
+  await expect(page.getByRole('region', { name: 'Profile findings' }).locator('button')).toHaveCount(0);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export BPMN' }).click();
+  const path = info.outputPath('embedded-review-export.bpmn');
+  await (await download).saveAs(path);
+  const exported = await readFile(path, 'utf8');
+  expect(exported).toContain('id="reviewRound"');
+  expect(exported).toContain('id="purchasingChecked"');
+  await page.locator('input[type=file]').setInputFiles(path);
+  await expect(page.locator('.document')).toHaveText('embedded-review-export');
+  const deployed = page.waitForResponse(response => response.url().endsWith('/deployments') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Validate and deploy' }).click();
+  expect((await deployed).status()).toBe(201);
+  await expect(page.getByRole('heading', { name: 'Validation: deployable' })).toBeVisible();
+});

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type BpmnModeler from 'bpmn-js/lib/Modeler';
 import { canModelDeadline, durationText, initialDuration, invalidDuration, timerDefinition, type TimerElement, validDuration } from './deadline';
 import { expressionLanguage } from './extension';
+import { enclosingScope, isSubProcess, localFields, scopedElements, visibleFields } from './scopes';
 import { ParallelReviewForm, parallelLoopType, parallelReviewFeatures, readLookup, type ParallelReview } from './parallel-review';
 
 type Obj = TimerElement & {
@@ -63,20 +64,23 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   useEffect(() => {
     const events = modeler.get('eventBus') as Events;
     const update = () => render(value => value + 1);
-    for (const name of ['selection.changed', 'commandStack.changed', 'import.done']) events.on(name, update);
-    return () => { for (const name of ['selection.changed', 'commandStack.changed', 'import.done']) events.off(name, update); };
+    for (const name of ['selection.changed', 'commandStack.changed', 'import.done', 'root.set']) events.on(name, update);
+    return () => { for (const name of ['selection.changed', 'commandStack.changed', 'import.done', 'root.set']) events.off(name, update); };
   }, [modeler]);
   const root = (modeler.get('canvas') as Canvas).getRootElement();
-  const process = root?.businessObject;
-  if (!process || process.$type !== 'bpmn:Process' || !process.$parent) return <section className="domain"><h2>Getriebe properties</h2><p>Open an executable process to edit its fields.</p></section>;
-  const definitions = process.$parent;
   const selectionTool = modeler.get('selection') as Selection;
   const selection = selectionTool.get()[0];
   const current = selection?.labelTarget ?? selection;
+  const activeScope = enclosingScope(current?.businessObject) ?? enclosingScope(root?.businessObject);
+  const activeDefinitions = modeler.getDefinitions() as Obj | undefined;
+  if (!activeScope || !activeDefinitions) return <section className="domain"><h2>Getriebe properties</h2><p>Open an executable process to edit its fields.</p></section>;
+  const scope = activeScope;
+  const definitions = activeDefinitions;
+  const local = isSubProcess(scope);
   const flow = current?.businessObject;
   const gateway = current?.source?.businessObject;
   const xorPath = flow?.$type === 'bpmn:SequenceFlow' && gateway?.$type === 'bpmn:ExclusiveGateway'
-    && (process.flowElements?.filter(element => element.$type === 'bpmn:SequenceFlow'
+    && (scope.flowElements?.filter(element => element.$type === 'bpmn:SequenceFlow'
       && element.get?.('sourceRef') === gateway).length ?? 0) > 1 ? { flow, gateway } : undefined;
   const task = current && ['bpmn:UserTask', 'bpmn:ServiceTask'].includes(current.businessObject.$type) ? current : undefined;
   const factory = modeler.get('moddle') as Factory;
@@ -86,7 +90,7 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   const userTask = task?.businessObject.$type === 'bpmn:UserTask' ? task : undefined;
   const selectedTimer = timerDefinition(current?.businessObject) ? current : undefined;
   const timer = selectedTimer?.businessObject.eventDefinitions?.[0];
-  const attached = userTask && process.flowElements?.find(node => node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === userTask.businessObject);
+  const attached = userTask && scope.flowElements?.find(node => node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === userTask.businessObject);
   const canEditDeadline = canModelDeadline(features);
   function makeDuration(duration: string, event: Obj) {
     return parent(factory.create('bpmn:FormalExpression', { body: JSON.stringify(duration), language: expressionLanguage }), event);
@@ -103,7 +107,8 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   const change = (target: Obj, properties: object, element = root): Command => ({ cmd: 'element.updateModdleProperties', context: { element, moddleElement: target, properties } });
   const claim = (object: Obj, claiming = true): Command => ({ cmd: 'id.updateClaim', context: { id: object.id, element: object, claiming } });
   const execute = (commands: Command[]) => (modeler.get('commandStack') as CommandStack).execute('properties-panel.multi-command-executor', commands);
-  const fields = [...(process.properties ?? []), ...(process.flowElements ?? []).filter(item => item.$type === 'bpmn:DataObject')];
+  const fields = visibleFields(scope);
+  const editableFields = localFields(scope);
   const roles = (definitions.rootElements ?? []).filter(item => item.$type === 'bpmn:Resource' && !item.resourceParameters?.length);
   const parallelLoop = userTask?.businessObject.loopCharacteristics;
   const isParallelReview = parallelLoop?.$type === parallelLoopType;
@@ -123,15 +128,18 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     event.preventDefault(); setError('');
     if (!validId(fieldName) || existing.has(fieldName) || !!factory.ids.assigned(fieldName)) { setError('Choose a unique field ID starting with a letter or underscore.'); return; }
     const type = createItemType(fieldType);
-    const field = parent(factory.create('bpmn:Property', { id: fieldName, itemSubjectRef: type }), process);
-    execute([claim(type), claim(field), change(definitions, { rootElements: [...(definitions.rootElements ?? []), type], 'xmlns:xsd': xsdNamespace }), change(process, { properties: [...(process.properties ?? []), field] })]);
+    const field = parent(factory.create(local ? 'bpmn:DataObject' : 'bpmn:Property', { id: fieldName, itemSubjectRef: type, ...(local && type.isCollection ? { isCollection: true } : {}) }), scope);
+    const container = local
+      ? { flowElements: [...(scope.flowElements ?? []), field] }
+      : { properties: [...(scope.properties ?? []), field] };
+    execute([claim(type), claim(field), change(definitions, { rootElements: [...(definitions.rootElements ?? []), type], 'xmlns:xsd': xsdNamespace }), change(scope, container)]);
     setFieldName('');
   }
   function changeType(field: Obj, kind: string) {
     const type = createItemType(kind);
     const itemProperties = { itemSubjectRef: type, isCollection: type.isCollection };
     const changes = [claim(type), change(definitions, { rootElements: [...(definitions.rootElements ?? []), type], 'xmlns:xsd': xsdNamespace }), change(field, field.$type === 'bpmn:DataObject' ? itemProperties : { itemSubjectRef: type })];
-    for (const activity of process.flowElements ?? []) {
+    for (const { element: activity } of scopedElements(scope)) {
       for (const association of activity.dataInputAssociations ?? []) if (association.sourceRef?.[0] === field && association.targetRef) changes.push(change(association.targetRef, itemProperties));
       for (const association of activity.dataOutputAssociations ?? []) if (association.targetRef === field && association.sourceRef?.[0]) changes.push(change(association.sourceRef[0], itemProperties));
     }
@@ -143,7 +151,7 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     const changes: Command[] = [];
     if (previous && factory.ids.assigned(previous) === field) changes.push(claim(field, false));
     changes.push({ cmd: 'id.updateClaim', context: { id: next, element: field, claiming: true } }, change(field, { id: next }));
-    for (const activity of process.flowElements ?? []) for (const resource of activity.resources ?? []) {
+    for (const { element: activity } of scopedElements(scope)) for (const resource of activity.resources ?? []) {
       const expression = resource.resourceAssignmentExpression?.expression;
       if (resource.$type === 'bpmn:HumanPerformer' && expression && expression.body === previous) changes.push(change(expression, { body: next }));
     }
@@ -341,7 +349,7 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   const selectedRole = assignment.find(item => item.$type === 'bpmn:PotentialOwner')?.resourceRef?.id ?? '';
   const selectedPerson = assignment.find(item => item.$type === 'bpmn:HumanPerformer')?.resourceAssignmentExpression?.expression?.body ?? '';
   return <section className="domain"><h2>Getriebe properties</h2>
-    <details open><summary>Process fields</summary><fieldset disabled={!features.has('typed-data')}><ul>{fields.map(field => <li key={field.id}><label>Field ID <input defaultValue={field.id} key={field.id} onBlur={event => { const value = event.target.value; if (value === field.id) return; if (!validId(value) || existing.has(value) || !!factory.ids.assigned(value)) { event.target.value = field.id ?? ''; setError('Choose a unique field ID starting with a letter or underscore.'); return; } renameField(field, value); }}/></label><label>Field type <select value={itemKind(field.itemSubjectRef) ?? ''} onChange={event => changeType(field, event.target.value)}><option value="" disabled>Unknown type</option>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label></li>)}</ul><form onSubmit={addField}><label>Field ID <input value={fieldName} onChange={e => setFieldName(e.target.value)} /></label><label>Type <select value={fieldType} onChange={e => setFieldType(e.target.value)}>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label><button>Add field</button></form></fieldset></details>
+    <details open><summary>{local ? `Local fields (${scope.name ?? scope.id})` : 'Process fields'}</summary><fieldset disabled={!features.has('typed-data')}><ul>{editableFields.map(field => <li key={field.id}><label>Field ID <input defaultValue={field.id} key={field.id} onBlur={event => { const value = event.target.value; if (value === field.id) return; if (!validId(value) || existing.has(value) || !!factory.ids.assigned(value)) { event.target.value = field.id ?? ''; setError('Choose a unique field ID starting with a letter or underscore.'); return; } renameField(field, value); }}/></label><label>Field type <select value={itemKind(field.itemSubjectRef) ?? ''} onChange={event => changeType(field, event.target.value)}><option value="" disabled>Unknown type</option>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label></li>)}</ul><form onSubmit={addField}><label>Field ID <input value={fieldName} onChange={e => setFieldName(e.target.value)} /></label><label>Type <select value={fieldType} onChange={e => setFieldType(e.target.value)}>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label><button>Add field</button></form></fieldset></details>
     <details><summary>Roles</summary><fieldset disabled={!features.has('user-task')}><ul>{roles.map(role => <li key={role.id}>{role.id}</li>)}</ul><form onSubmit={addRole}><label>Role key <input value={roleName} onChange={e => setRoleName(e.target.value)} /></label><button>Add role</button></form></fieldset></details>
     {userTask && canEditParallel && <ParallelReviewForm key={JSON.stringify([userTask.id, parallel])} initial={parallel} inputs={fieldsOf('string-list')} outputs={fieldsOf('boolean-list')} roles={roles.flatMap(role => role.id ? [role.id] : [])} onSave={saveParallelReview} />}
     {userTask && canEditDeadline && !isParallelReview && <details open>

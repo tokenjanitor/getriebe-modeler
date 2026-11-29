@@ -1,4 +1,5 @@
 import type { ModuleDeclaration } from 'didi';
+import { isSubProcess } from './scopes';
 
 type Menu = Record<string, unknown>;
 type Creator = { start(event: Event, shape: unknown): void };
@@ -7,7 +8,7 @@ type Palette = { registerProvider(priority: number, provider: object): void };
 type ContextPad = { registerProvider(priority: number, provider: object): void };
 type Popup = { registerProvider(name: string, priority: number, provider: object): void };
 
-export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', 'parallel-multi-instance'];
+export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', 'parallel-multi-instance', 'embedded-subprocess'];
 export type Profile = { features: Set<string> };
 
 export function createProfileModule(profile: Profile): ModuleDeclaration {
@@ -19,6 +20,7 @@ class PaletteFilter {
       const keep = new Set<string>();
       if (profile.features.has('sequence')) { keep.add('create.start-event'); keep.add('create.end-event'); }
       if (profile.features.has('xor')) keep.add('create.exclusive-gateway');
+      if (profile.features.has('embedded-subprocess')) keep.add('create.subprocess-expanded');
       const result = Object.fromEntries(Object.entries(entries).filter(([key]) => (!key.startsWith('create.') || keep.has(key)) && (key !== 'global-connect-tool' || profile.features.has('sequence'))));
       for (const [key, type, icon, title] of [
         ['user-task', 'bpmn:UserTask', 'bpmn-icon-user-task', 'Create user task'],
@@ -44,10 +46,10 @@ class ReplaceFilter {
   static $inject = ['popupMenu'];
   constructor(menu: Popup) { menu.registerProvider('bpmn-replace', 500, this); }
   getPopupMenuEntries() {
-    const supported = new Set(['replace-with-user-task', 'replace-with-service-task', 'replace-with-exclusive-gateway', 'replace-with-parallel-gateway', 'replace-with-none-start', 'replace-with-none-end']);
-    return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => { if (!supported.has(key)) return false; if (key.includes('user-task')) return profile.features.has('user-task'); if (key.includes('service-task')) return profile.features.has('service-task'); if (key.includes('exclusive-gateway')) return profile.features.has('xor'); if (key.includes('parallel-gateway')) return profile.features.has('and'); return profile.features.has('sequence'); }));
+    const supported = new Set(['replace-with-user-task', 'replace-with-service-task', 'replace-with-exclusive-gateway', 'replace-with-parallel-gateway', 'replace-with-none-start', 'replace-with-none-end', 'replace-with-subprocess', 'replace-with-collapsed-subprocess', 'replace-with-expanded-subprocess']);
+    return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => { if (!supported.has(key)) return false; if (key.includes('subprocess')) return profile.features.has('embedded-subprocess'); if (key.includes('user-task')) return profile.features.has('user-task'); if (key.includes('service-task')) return profile.features.has('service-task'); if (key.includes('exclusive-gateway')) return profile.features.has('xor'); if (key.includes('parallel-gateway')) return profile.features.has('and'); return profile.features.has('sequence'); }));
   }
-  getPopupMenuHeaderEntries() { return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => key === 'toggle-loop' && profile.features.has('activity-loop'))); }
+  getPopupMenuHeaderEntries(element: { businessObject?: { $type: string } }) { return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => !isSubProcess(element.businessObject) && key === 'toggle-loop' && profile.features.has('activity-loop'))); }
 }
 class DeadlinePropertiesFilter {
   static $inject = ['propertiesPanel'];
