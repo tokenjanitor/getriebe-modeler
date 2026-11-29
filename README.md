@@ -115,6 +115,21 @@ The Call Activity browser test authors both online and offline models, reopens
 their exported BPMN, and runs both against the connected Effect server. Filter
 to it with `npm run test:integration -- test/call-activity.spec.ts`.
 
+The shared review acceptance case runs at the integration example's
+deployed Modeler URL. Start an isolated Compose stack with compatible
+images, set `GETRIEBE_COMPOSE_MODELER_URL` to its `/modeler/` URL and
+`GETRIEBE_CALL_EXAMPLES` to the Effect server's `apps/server/examples`
+directory, then run:
+
+```sh
+npm run test:integration -- test/call-activity.spec.ts --grep 'runs order and investment'
+```
+
+The case exports and reopens all three diagrams, deploys the shared review
+before its callers, and runs both caller models with separate reviewer
+sessions. It observes the order's 30-second reminder and one-minute
+escalation on the real clock.
+
 The deadline browser case in `npm run test:integration` also requires
 `GETRIEBE_DEADLINE_EXAMPLES` (the directory with the two server BPMN
 examples), `GETRIEBE_WORKLIST_ORIGIN` (the URL of the Worklist embedding lab from `getriebe-ts`, proxying

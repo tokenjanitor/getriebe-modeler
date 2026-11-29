@@ -1,4 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { exportDiagram } from './decision';
 
@@ -152,6 +153,152 @@ test('deploys and runs Call Activities authored online and offline', async ({ pa
   } finally {
     await requester.close();
     await reviewer.close();
+  }
+});
+
+test('runs order and investment approvals from Modeler exports through a shared review version', async ({ page, browser }, info) => {
+  const examples = process.env.GETRIEBE_CALL_EXAMPLES;
+  test.skip(process.env.GETRIEBE_INTEGRATION !== '1' || !examples, 'Requires the shared review examples and an isolated Effect server');
+  test.setTimeout(110_000);
+  if (!examples) return;
+  await page.goto(process.env.GETRIEBE_COMPOSE_MODELER_URL ?? '/');
+  const origin = new URL(page.url()).origin;
+  await page.getByLabel('Username').fill('admin');
+  await page.getByLabel('Password').fill('admin');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText(/^Connected to/)).toBeVisible();
+
+  const contexts = [await browser.newContext(), await browser.newContext(), await browser.newContext(), await browser.newContext(), await browser.newContext()];
+  const [requester, budget, purchasing, compliance, senior] = contexts.map(context => context.request);
+  if (!requester || !budget || !purchasing || !compliance || !senior) throw new Error('Expected five separate sessions');
+  const reviewers = {
+    budget: { actor: budget, role: 'budget-reviewer' },
+    einkauf: { actor: purchasing, role: 'purchasing-reviewer' },
+    compliance: { actor: compliance, role: 'compliance-reviewer' },
+  };
+  const admin = page.request;
+
+  async function registration(actor: APIRequestContext, role: string) {
+    const createdRole = await post(admin, origin, '/roles', { key: role, name: role });
+    expect([201, 409]).toContain(createdRole.status());
+    const username = `call-${role}-${crypto.randomUUID().slice(0, 8)}`;
+    const created = await post(admin, origin, '/users', { username, password: username, roles: [role] });
+    expect(created.status(), await created.text()).toBe(201);
+    expect((await post(actor, origin, '/login', { username, password: username })).status()).toBe(200);
+  }
+
+  async function publish(name: string) {
+    const xml = await readFile(join(examples!, `${name}.bpmn`), 'utf8');
+    await open(page, xml, name);
+    const exported = await exportDiagram(page);
+    await writeFile(info.outputPath(`${name}.bpmn`), exported);
+    await open(page, exported, `${name}-export`);
+    return deployCurrent(page);
+  }
+
+  type Review = { id: string; versionId: string; bpmnElementId: string; multiInstance?: { item: string }; scopePath?: { id: string; targetVersionId?: string }[] };
+  type History = { event: string; executionId: string; targetVersionId: string };
+  type Instance = { status: string; data: Record<string, unknown>; userTasks: Review[]; serviceTasks: { bpmnElementId: string; state: string }[]; callHistory?: History[] };
+
+  async function details(id: string): Promise<Instance> {
+    const response = await admin.get(`${origin}/api/v1/instances/${id}`);
+    expect(response.ok(), await response.text()).toBeTruthy();
+    return response.json();
+  }
+
+  async function start(model: { modelId: string; versionId: string }, data: Record<string, string>) {
+    const opened = await post(requester!, origin, `/models/${model.modelId}/instances`, { versionId: model.versionId, data });
+    expect(opened.status(), await opened.text()).toBe(201);
+    const { id, status } = await opened.json() as { id: string; status: string };
+    expect(status).toBe('active');
+    return id;
+  }
+
+  async function complete(actor: APIRequestContext, taskId: string, result: object, inputs?: Record<string, unknown>) {
+    const claimed = await post(actor, origin, `/tasks/${taskId}/claim`);
+    expect(claimed.ok(), await claimed.text()).toBeTruthy();
+    const { currentAttempt } = await claimed.json() as { currentAttempt: { id: string; inputs: object } };
+    if (inputs) expect(currentAttempt.inputs).toMatchObject(inputs);
+    const completed = await post(actor, origin, `/tasks/${taskId}/complete`, { attemptId: currentAttempt.id, result });
+    expect(completed.ok(), await completed.text()).toBeTruthy();
+  }
+
+  async function runRound(instanceId: string, targetVersionId: string, amount: string, kind: 'approve' | 'reject') {
+    const current = await details(instanceId);
+    const reviews = current.userTasks;
+    const expected = Number(amount) >= 10000 ? ['budget', 'einkauf', 'compliance'] : ['budget', 'einkauf'];
+    expect(reviews.map(task => task.multiInstance?.item).sort()).toEqual([...expected].sort());
+    const [first] = reviews;
+    const executionId = first?.scopePath?.[0]?.id;
+    expect(executionId).toBeTruthy();
+    expect(current.callHistory?.at(-1)).toMatchObject({ event: 'started', executionId, targetVersionId });
+    const pending = reviews.filter(task => task.multiInstance?.item !== expected.at(-1));
+    for (const review of [...pending, ...reviews.filter(task => !pending.includes(task))]) {
+      const item = review.multiInstance?.item;
+      if (item !== 'budget' && item !== 'einkauf' && item !== 'compliance') throw new Error('Unexpected review role');
+      expect(review.scopePath?.[0]).toMatchObject({ id: executionId, targetVersionId });
+      expect(review.versionId).toBe(targetVersionId);
+      const actor = reviewers[item].actor;
+      const visible = await actor.get(`${origin}/api/v1/worklist?instanceId=${instanceId}`);
+      expect((await visible.json() as { items: Review[] }).items.map(({ id }) => id)).toEqual([review.id]);
+      await complete(actor, review.id, { reviewVote: kind === 'approve' || item !== 'einkauf' }, { amount });
+      if (pending.includes(review)) expect((await details(instanceId)).callHistory?.at(-1)?.event).toBe('started');
+    }
+    const settled = await details(instanceId);
+    expect(settled.callHistory?.at(-1)).toMatchObject({ event: 'returned', executionId, targetVersionId });
+    expect(settled.data).not.toHaveProperty('reviewVotes');
+    return { settled, executionId, reviewIds: reviews.map(({ id }) => id) };
+  }
+
+  try {
+    for (const { actor, role } of Object.values(reviewers)) await registration(actor, role);
+    await registration(senior, 'senior-reviewer');
+    expect((await post(requester, origin, '/login', { username: 'requester', password: 'requester' })).status()).toBe(200);
+    const target = await publish('review-round');
+    const order = await publish('order-approval-with-shared-review');
+    const investment = await publish('investment-approval');
+    const later = await publish('review-round');
+    expect(later.modelId).toBe(target.modelId);
+    expect(later.versionId).not.toBe(target.versionId);
+
+    const orderId = await start(order, { orderAmount: '9500' });
+    expect((await details(orderId)).data).toEqual({ orderAmount: '9500' });
+    const firstOrder = await runRound(orderId, target.versionId, '9500', 'reject');
+    expect(firstOrder.settled.data.approved).toBe(false);
+    const revise = firstOrder.settled.userTasks.find(({ bpmnElementId }) => bpmnElementId === 'reviseOrder');
+    expect(revise).toBeTruthy();
+    await complete(requester, revise!.id, { amount: '10000' }, { amount: '9500' });
+    const secondOrder = await runRound(orderId, target.versionId, '10000', 'approve');
+    expect(secondOrder.executionId).not.toBe(firstOrder.executionId);
+    expect(secondOrder.reviewIds.some(id => firstOrder.reviewIds.includes(id))).toBe(false);
+    expect(secondOrder.settled.data).toEqual({ orderAmount: '10000', approved: true });
+    expect(secondOrder.settled.userTasks.map(({ bpmnElementId }) => bpmnElementId)).toEqual(['confirmOrder']);
+
+    for (const amount of ['9500', '10000']) {
+      const investmentId = await start(investment, { investmentAmount: amount });
+      expect(investmentId).not.toBe(orderId);
+      const { settled } = await runRound(investmentId, target.versionId, amount, 'approve');
+      expect(settled.status).toBe('completed');
+      expect(settled.data).toEqual({ investmentAmount: amount, investmentApproved: true });
+    }
+
+    await expect.poll(async () => (await details(orderId)).serviceTasks, { timeout: 65_000, intervals: [500, 1000, 2000] })
+      .toEqual([expect.objectContaining({ bpmnElementId: 'sendConfirmationReminder', state: 'completed' })]);
+    await expect.poll(async () => (await details(orderId)).userTasks.map(({ bpmnElementId }) => bpmnElementId),
+      { timeout: 65_000, intervals: [500, 1000, 2000] }).toEqual(['seniorSignoff']);
+    const [escalated] = (await details(orderId)).userTasks;
+    expect(escalated).toBeTruthy();
+    await complete(senior, escalated!.id, {});
+    expect((await details(orderId)).status).toBe('completed');
+
+    const submitted = await readFile(info.outputPath('investment-approval.bpmn'), 'utf8');
+    const redeployed = await post(admin, origin, '/deployments', submitted);
+    expect(redeployed.status(), await redeployed.text()).toBe(201);
+    const newVersion = await redeployed.json() as { versionId: string };
+    const detail = await admin.get(`${origin}/api/v1/model-versions/${newVersion.versionId}`);
+    expect(await detail.json()).toMatchObject({ callBindings: [{ targetVersionId: later.versionId }] });
+  } finally {
+    for (const context of contexts) await context.close();
   }
 });
 

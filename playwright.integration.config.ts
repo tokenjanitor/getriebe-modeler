@@ -1,9 +1,9 @@
 import { defineConfig } from '@playwright/test';
 import config from './playwright.config';
 
-if (!process.env.GETRIEBE_DEV_PROXY?.trim()) {
+if (!process.env.GETRIEBE_DEV_PROXY?.trim() && !process.env.GETRIEBE_COMPOSE_MODELER_URL?.trim()) {
   throw new Error(
-    'Set GETRIEBE_DEV_PROXY to an isolated Getriebe demo server before running test:integration.',
+    'Set GETRIEBE_DEV_PROXY to an isolated demo server or GETRIEBE_COMPOSE_MODELER_URL to the Compose Modeler.',
   );
 }
 
