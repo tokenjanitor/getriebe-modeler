@@ -277,7 +277,9 @@ test('runs an exported order with parallel reviews and a separate deadline', asy
   await page.getByRole('button', { name: 'Export BPMN' }).click();
   const xml = await readFile((await (await download).path())!, 'utf8');
   expect(xml).toContain('subProcess id="reviewRound"');
-  expect(xml).toContain('getriebe:handler="all-reviews-approved"');
+  expect(xml).toContain('scriptTask id="evaluateReview"');
+  expect(xml).toContain('scriptFormat="application/vnd.getriebe.expression-v1"');
+  expect(xml).toContain('<bpmn:script>all(reviewVotes)</bpmn:script>');
   expect(xml).toContain('<getriebe:decisionTable>');
   const exportFile = info.outputPath('combined-order-export.bpmn');
   await writeFile(exportFile, xml);
@@ -495,6 +497,67 @@ test('deploys the reopened decision-table export and uses the edited 12000 thres
     };
     expect(instance.decisionHistory.map(({ ruleId }) => ruleId)).toEqual(['standardReviews']);
     expect(instance.userTasks.map(({ multiInstance }) => multiInstance).sort((a, b) => a.index - b.index).map(({ item }) => item)).toEqual(['budget', 'einkauf']);
+  } finally {
+    await requester.close();
+  }
+});
+
+const scriptExample = process.env.GETRIEBE_SCRIPT_EXAMPLE;
+
+test('runs both native Script Task exports at their deployed versions', async ({ page, browser }, info) => {
+  test.skip(!scriptExample, 'Requires the Script Task example and an isolated JavaScript-enabled Effect server');
+  await page.goto('/');
+  await page.getByLabel('Username').fill('admin');
+  await page.getByLabel('Password').fill('admin');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(page.getByText(/^Live profile from/)).toBeVisible();
+  const requester = await browser.newPage();
+  try {
+    const origin = new URL(page.url()).origin;
+    await requester.goto(origin);
+    await requester.getByLabel('Username').fill('requester');
+    await requester.getByLabel('Password').fill('requester');
+    await requester.getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect(requester.getByText(/^Connected to/)).toBeVisible();
+
+    for (const [name, format, script] of [
+      ['getriebe-export', 'application/vnd.getriebe.expression-v1', 'all(reviewVotes)'],
+      ['javascript-export', 'text/javascript', 'return inputs.reviewVotes.every(vote => vote === true);'],
+    ] as const) {
+      await page.locator('input[type=file]').setInputFiles(scriptExample!);
+      await expect(page.locator('.document')).toHaveText('script-task-javascript');
+      await page.locator('.djs-shape[data-element-id="evaluateVotes"]').click();
+      await page.getByLabel('Script language').selectOption(format);
+      const source = page.getByLabel('Script source');
+      await source.fill(script);
+      await source.blur();
+      const exported = await exportDiagram(page);
+      const path = info.outputPath(`${name}.bpmn`);
+      await writeFile(path, exported);
+      await page.locator('input[type=file]').setInputFiles(path);
+      await expect(page.locator('.document')).toHaveText(name);
+      await expect(page.getByRole('region', { name: 'Profile findings' }).locator('button')).toHaveCount(0);
+
+      const deployed = page.waitForResponse(response =>
+        response.url().endsWith('/deployments') && response.request().method() === 'POST',
+      );
+      await page.getByRole('button', { name: 'Validate and deploy' }).click();
+      const reply = await deployed;
+      expect(reply.status(), await reply.text()).toBe(201);
+      expect(reply.request().postData()).toBe(exported);
+      const { modelId, versionId } = await reply.json() as { modelId: string; versionId: string };
+
+      for (const [reviewVotes, approved] of [[[true, true], true], [[true, false], false]] as const) {
+        const start = await post(requester, `/models/${modelId}/instances`, { versionId, data: { reviewVotes } });
+        expect(start.status(), await start.text()).toBe(201);
+        const { id } = await start.json() as { id: string };
+        const detail = await requester.request.get(`${origin}/api/v1/instances/${id}`);
+        expect(detail.status()).toBe(200);
+        expect(await detail.json()).toMatchObject({
+          versionId, status: 'completed', data: { reviewVotes, approved }, issues: [],
+        });
+      }
+    }
   } finally {
     await requester.close();
   }
