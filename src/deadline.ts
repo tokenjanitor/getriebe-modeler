@@ -1,6 +1,25 @@
 import { expressionLanguage } from './extension';
 
-export const deadlineFeatures = ['boundary-timer', 'user-task', 'expressions'] as const;
+export const intermediateTimerCapability = 'intermediate-timer';
+export const scopeDeadlineCapability = 'subprocess-boundary-timer';
+export const terminateCapability = 'terminate-end';
+
+export function deadlineFeatures(target: TimerElement | undefined): readonly string[] {
+  return target?.$type === 'bpmn:SubProcess'
+    ? ['boundary-timer', scopeDeadlineCapability, 'embedded-subprocess', 'expressions']
+    : ['boundary-timer', 'user-task', 'expressions'];
+}
+
+export function timerFeatures(event: TimerElement): readonly string[] {
+  return event.$type === 'bpmn:IntermediateCatchEvent'
+    ? [intermediateTimerCapability, 'expressions']
+    : deadlineFeatures(event.attachedToRef);
+}
+
+export function isTerminateEnd(element: TimerElement): boolean {
+  return element.$type === 'bpmn:EndEvent' && element.eventDefinitions?.length === 1
+    && element.eventDefinitions[0]?.$type === 'bpmn:TerminateEventDefinition';
+}
 export const initialDuration = 'PT48H';
 export const invalidDuration = 'Enter a positive ISO 8601 duration such as PT48H or PT0.5S.';
 
@@ -18,14 +37,10 @@ export type TimerElement = {
   body?: string;
 };
 
-export function canModelDeadline(features: Set<string>): boolean {
-  return deadlineFeatures.every(feature => features.has(feature));
-}
-
 export function timerDefinition(event: TimerElement | undefined): TimerElement | undefined {
   const definitions = event?.eventDefinitions;
   const definition = definitions?.[0];
-  if (event?.$type === 'bpmn:BoundaryEvent' && definitions?.length === 1 && definition?.$type === 'bpmn:TimerEventDefinition')
+  if ((event?.$type === 'bpmn:BoundaryEvent' || event?.$type === 'bpmn:IntermediateCatchEvent') && definitions?.length === 1 && definition?.$type === 'bpmn:TimerEventDefinition')
     return definition;
 }
 
@@ -49,25 +64,34 @@ export function validDuration(value: string): boolean {
   return milliseconds > 0n && milliseconds <= 315537897599999n;
 }
 
-export function inspectDeadline(
+export function inspectTimer(
   element: TimerElement,
   nodes: readonly (TimerElement & { sourceRef?: TimerElement; targetRef?: TimerElement })[],
   defaultLanguage?: string,
 ): string | undefined {
   const definition = timerDefinition(element);
-  if (definition === undefined || element.cancelActivity === false) return 'Use an interrupting Boundary Timer.';
-  const host = element.attachedToRef;
-  if (host?.$type !== 'bpmn:UserTask') return 'Attach the timer to a User Task.';
-  if (host.loopCharacteristics?.$type === 'bpmn:MultiInstanceLoopCharacteristics') return 'A Boundary Timer cannot attach to a parallel Multi-Instance User Task.';
-  if (host.loopCharacteristics !== undefined) return 'A timed User Task cannot have Standard Loop Characteristics.';
-  if (nodes.some(node => node !== element && node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === host))
-    return 'A User Task supports only one deadline.';
+  const boundary = element.$type === 'bpmn:BoundaryEvent';
+  if (boundary) {
+    if (definition === undefined || element.cancelActivity === false) return 'Use an interrupting Boundary Timer.';
+    const host = element.attachedToRef;
+    if ((host?.$type !== 'bpmn:UserTask' && host?.$type !== 'bpmn:SubProcess') || !nodes.includes(host))
+      return 'Attach the timer to a User Task or an embedded Sub-Process in the same scope.';
+    if (host.loopCharacteristics?.$type === 'bpmn:MultiInstanceLoopCharacteristics') return 'A Boundary Timer cannot attach to a parallel Multi-Instance User Task.';
+    if (host.loopCharacteristics !== undefined) return 'A timed activity cannot have Standard Loop Characteristics.';
+    if (nodes.some(node => node !== element && node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === host))
+      return 'An activity supports only one deadline.';
+  }
+  if (definition === undefined) return 'Use an Intermediate Timer Catch Event.';
   if (definition.timeDuration === undefined || definition.timeDate !== undefined || definition.timeCycle !== undefined)
     return 'The timer needs a fixed duration.';
   if ((definition.timeDuration.language ?? defaultLanguage) !== expressionLanguage)
     return 'The duration must declare the Getriebe expression language.';
   if (!validDuration(durationText(definition.timeDuration) ?? '')) return invalidDuration;
   const flows = nodes.filter(node => node.$type === 'bpmn:SequenceFlow');
-  if (flows.some(flow => flow.targetRef === element) || flows.filter(flow => flow.sourceRef === element).length !== 1)
-    return 'Connect exactly one outgoing timeout path and no incoming flow.';
+  const incoming = flows.filter(flow => flow.targetRef === element).length;
+  const outgoing = flows.filter(flow => flow.sourceRef === element).length;
+  if (incoming !== (boundary ? 0 : 1) || outgoing !== 1)
+    return boundary
+      ? 'Connect exactly one outgoing timeout path and no incoming flow.'
+      : 'Connect one incoming and one outgoing Sequence Flow.';
 }

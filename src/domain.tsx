@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type BpmnModeler from 'bpmn-js/lib/Modeler';
-import { canModelDeadline, durationText, initialDuration, invalidDuration, timerDefinition, type TimerElement, validDuration } from './deadline';
+import { deadlineFeatures, durationText, initialDuration, invalidDuration, timerDefinition, timerFeatures, type TimerElement, validDuration } from './deadline';
 import { businessRuleTask, decisionCapability, decisionExtensionType, decisionTemplate, DecisionTableDialog } from './decision-table';
 import { expressionLanguage } from './extension';
 import { enclosingScope, isSubProcess, localFields, scopedElements, visibleFields } from './scopes';
@@ -100,8 +100,12 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
   const userTask = task?.businessObject.$type === 'bpmn:UserTask' ? task : undefined;
   const selectedTimer = timerDefinition(current?.businessObject) ? current : undefined;
   const timer = selectedTimer?.businessObject.eventDefinitions?.[0];
-  const attached = userTask && scope.flowElements?.find(node => node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === userTask.businessObject);
-  const canEditDeadline = canModelDeadline(features);
+  const deadlineTarget = current && isSubProcess(current.businessObject) ? current : userTask;
+  const deadlineScope = enclosingScope(deadlineTarget?.businessObject.$parent);
+  const attached = deadlineTarget && deadlineScope?.flowElements?.find(node => node.$type === 'bpmn:BoundaryEvent' && node.attachedToRef === deadlineTarget.businessObject);
+  const canAddDeadline = deadlineFeatures(deadlineTarget?.businessObject).every(feature => features.has(feature));
+  const canEditTimer = selectedTimer && timerFeatures(selectedTimer.businessObject).every(feature => features.has(feature));
+  const boundaryTimer = selectedTimer?.businessObject.$type === 'bpmn:BoundaryEvent';
   function makeDuration(duration: string, event: Obj) {
     return parent(factory.create('bpmn:FormalExpression', { body: JSON.stringify(duration), language: expressionLanguage }), event);
   }
@@ -393,19 +397,19 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
     <details open><summary>{local ? `Local fields (${scope.name ?? scope.id})` : 'Process fields'}</summary><fieldset disabled={!features.has('typed-data')}><ul>{editableFields.map(field => <li key={field.id}><label>Field ID <input defaultValue={field.id} key={field.id} onBlur={event => { const value = event.target.value; if (value === field.id) return; if (!validId(value) || existing.has(value) || !!factory.ids.assigned(value)) { event.target.value = field.id ?? ''; setError('Choose a unique field ID starting with a letter or underscore.'); return; } renameField(field, value); }}/></label><label>Field type <select value={itemKind(field.itemSubjectRef) ?? ''} onChange={event => changeType(field, event.target.value)}><option value="" disabled>Unknown type</option>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label></li>)}</ul><form onSubmit={addField}><label>Field ID <input value={fieldName} onChange={e => setFieldName(e.target.value)} /></label><label>Type <select value={fieldType} onChange={e => setFieldType(e.target.value)}>{fieldTypes.map(type => <option key={type}>{type}</option>)}</select></label><button>Add field</button></form></fieldset></details>
     <details><summary>Roles</summary><fieldset disabled={!features.has('user-task')}><ul>{roles.map(role => <li key={role.id}>{role.id}</li>)}</ul><form onSubmit={addRole}><label>Role key <input value={roleName} onChange={e => setRoleName(e.target.value)} /></label><button>Add role</button></form></fieldset></details>
     {userTask && canEditParallel && <ParallelReviewForm key={JSON.stringify([userTask.id, parallel])} initial={parallel} inputs={fieldsOf('string-list')} outputs={fieldsOf('boolean-list')} roles={roles.flatMap(role => role.id ? [role.id] : [])} onSave={saveParallelReview} />}
-    {userTask && canEditDeadline && !isParallelReview && <details open>
+    {deadlineTarget && canAddDeadline && !isParallelReview && <details open>
       <summary>Deadline</summary>
       {attached?.id ? <button type="button" onClick={() => {
         const shape = registry.get(attached.id!);
         if (shape) selectionTool.select(shape);
       }}>Edit deadline</button> : <button type="button"
-        disabled={userTask.businessObject.loopCharacteristics !== undefined}
-        onClick={() => addDeadline(userTask as Shape)}>Add deadline</button>}
+        disabled={deadlineTarget.businessObject.loopCharacteristics !== undefined}
+        onClick={() => addDeadline(deadlineTarget as Shape)}>Add deadline</button>}
     </details>}
     {selectedTimer && timer && <details open>
-      <summary>Deadline</summary>
+      <summary>{boundaryTimer ? 'Deadline' : 'Wait timer'}</summary>
       <label>Duration
-        <input placeholder="PT48H" disabled={!canEditDeadline}
+        <input placeholder="PT48H" disabled={!canEditTimer}
           key={JSON.stringify([selectedTimer.id, timer.timeDuration?.body])}
           defaultValue={durationText(timer.timeDuration) ?? ''}
           onBlur={event => {
@@ -420,7 +424,7 @@ export function DomainPanel({ modeler, features }: { modeler: BpmnModeler; featu
           }}
           onInput={event => event.currentTarget.setCustomValidity('')} />
       </label>
-      <p>Connect the timer’s outgoing Sequence Flow to the timeout path.</p>
+      {boundaryTimer && <p>Connect the timer’s outgoing Sequence Flow to the timeout path.</p>}
     </details>}
     {xorPath && <details open>
       <summary>XOR path</summary>

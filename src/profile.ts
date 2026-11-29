@@ -1,16 +1,17 @@
 import type { ModuleDeclaration } from 'didi';
 import { businessRuleTask, decisionCapability } from './decision-table';
+import { intermediateTimerCapability, scopeDeadlineCapability, terminateCapability } from './deadline';
 import { isSubProcess } from './scopes';
 import { canModelScripts, expressionScript, scriptTask } from './script-task';
 
 type Menu = Record<string, unknown>;
 type Creator = { start(event: Event, shape: unknown): void };
-type Factory = { createShape(options: { type: string }): unknown };
+type Factory = { createShape(options: { type: string; eventDefinitionType?: string }): unknown };
 type Palette = { registerProvider(priority: number, provider: object): void };
 type ContextPad = { registerProvider(priority: number, provider: object): void };
 type Popup = { registerProvider(name: string, priority: number, provider: object): void };
 
-export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', 'parallel-multi-instance', 'embedded-subprocess', decisionCapability, expressionScript.capability];
+export const defaultFeatures = ['sequence', 'xor', 'and', 'expressions', 'typed-data', 'graph-loop', 'activity-loop', 'user-task', 'personal-assignment', 'service-task', 'boundary-timer', intermediateTimerCapability, scopeDeadlineCapability, terminateCapability, 'parallel-multi-instance', 'embedded-subprocess', decisionCapability, expressionScript.capability];
 export type Profile = { features: Set<string> };
 
 export function createProfileModule(profile: Profile): ModuleDeclaration {
@@ -24,6 +25,15 @@ class PaletteFilter {
       if (profile.features.has('xor')) keep.add('create.exclusive-gateway');
       if (profile.features.has('embedded-subprocess')) keep.add('create.subprocess-expanded');
       const result = Object.fromEntries(Object.entries(entries).filter(([key]) => (!key.startsWith('create.') || keep.has(key)) && (key !== 'global-connect-tool' || profile.features.has('sequence'))));
+      if (profile.features.has(intermediateTimerCapability) && profile.features.has('expressions')) {
+        const start = (event: Event) => this.create.start(event, this.factory.createShape({
+          type: 'bpmn:IntermediateCatchEvent', eventDefinitionType: 'bpmn:TimerEventDefinition',
+        }));
+        result['create.intermediate-timer'] = {
+          group: 'event', className: 'bpmn-icon-intermediate-event-catch-timer',
+          title: 'Create intermediate timer', action: { click: start, dragstart: start },
+        };
+      }
       for (const [key, type, icon, title] of [
         ['user-task', 'bpmn:UserTask', 'bpmn-icon-user-task', 'Create user task'],
         ['service-task', 'bpmn:ServiceTask', 'bpmn-icon-service-task', 'Create service task'],
@@ -49,9 +59,14 @@ class ContextFilter {
 class ReplaceFilter {
   static $inject = ['popupMenu'];
   constructor(menu: Popup) { menu.registerProvider('bpmn-replace', 500, this); }
-  getPopupMenuEntries() {
+  getPopupMenuEntries(element: { businessObject?: { $parent?: { $type: string } } }) {
     const supported = new Set(['replace-with-user-task', 'replace-with-service-task', 'replace-with-rule-task', 'replace-with-script-task', 'replace-with-exclusive-gateway', 'replace-with-parallel-gateway', 'replace-with-none-start', 'replace-with-none-end', 'replace-with-subprocess', 'replace-with-collapsed-subprocess', 'replace-with-expanded-subprocess']);
-    return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => { if (!supported.has(key)) return false; if (key.includes('subprocess')) return profile.features.has('embedded-subprocess'); if (key.includes('user-task')) return profile.features.has('user-task'); if (key === 'replace-with-rule-task') return profile.features.has(decisionCapability); if (key === 'replace-with-script-task') return canModelScripts(profile.features); if (key.includes('service-task')) return profile.features.has('service-task'); if (key.includes('exclusive-gateway')) return profile.features.has('xor'); if (key.includes('parallel-gateway')) return profile.features.has('and'); return profile.features.has('sequence'); }));
+    return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => {
+      if (key === 'replace-with-timer-intermediate-catch')
+        return profile.features.has(intermediateTimerCapability) && profile.features.has('expressions');
+      if (key === 'replace-with-terminate-end')
+        return profile.features.has(terminateCapability) && isSubProcess(element.businessObject?.$parent);
+      if (!supported.has(key)) return false; if (key.includes('subprocess')) return profile.features.has('embedded-subprocess'); if (key.includes('user-task')) return profile.features.has('user-task'); if (key === 'replace-with-rule-task') return profile.features.has(decisionCapability); if (key === 'replace-with-script-task') return canModelScripts(profile.features); if (key.includes('service-task')) return profile.features.has('service-task'); if (key.includes('exclusive-gateway')) return profile.features.has('xor'); if (key.includes('parallel-gateway')) return profile.features.has('and'); return profile.features.has('sequence'); }));
   }
   getPopupMenuHeaderEntries(element: { businessObject?: { $type: string } }) { return (entries: Menu): Menu => Object.fromEntries(Object.entries(entries).filter(([key]) => !isSubProcess(element.businessObject) && element.businessObject?.$type !== businessRuleTask && element.businessObject?.$type !== scriptTask && key === 'toggle-loop' && profile.features.has('activity-loop'))); }
 }
@@ -59,7 +74,7 @@ class DeadlinePropertiesFilter {
   static $inject = ['propertiesPanel'];
   constructor(panel: { registerProvider(priority: number, provider: object): void }) { panel.registerProvider(500, this); }
   getGroups(element: { businessObject?: { $type: string } }) {
-    return (groups: Array<{ id: string }>) => element.businessObject?.$type === 'bpmn:BoundaryEvent'
+    return (groups: Array<{ id: string }>) => ['bpmn:BoundaryEvent', 'bpmn:IntermediateCatchEvent'].includes(element.businessObject?.$type ?? '')
       ? groups.filter(group => group.id !== 'timer')
       : groups;
   }

@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:getriebe="https://tokenjanitor.github.io/getriebe/bpmn/extensions/v1"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  targetNamespace="urn:getriebe:confirmation-reminder"
+  expressionLanguage="https://tokenjanitor.github.io/getriebe/languages/expression/v1">
+  <bpmn:itemDefinition id="ReminderSent" structureRef="xsd:boolean" />
+  <bpmn:resource id="reviewer" name="Reviewer" />
+  <bpmn:process id="confirmationReminder" isExecutable="true">
+    <bpmn:dataObject id="reminderSent" itemSubjectRef="ReminderSent" />
+    <bpmn:startEvent id="start" />
+    <bpmn:subProcess id="confirmation" name="Await order confirmation">
+      <bpmn:startEvent id="scopeStart" />
+      <bpmn:parallelGateway id="split" gatewayDirection="Diverging" />
+      <bpmn:userTask id="confirm" name="Confirm order">
+        <bpmn:potentialOwner><bpmn:resourceRef>reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+      </bpmn:userTask>
+      <bpmn:endEvent id="confirmed" />
+      <bpmn:intermediateCatchEvent id="reminderTimer" name="Wait 30 seconds">
+        <bpmn:timerEventDefinition>
+          <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">"PT30S"</bpmn:timeDuration>
+        </bpmn:timerEventDefinition>
+      </bpmn:intermediateCatchEvent>
+      <bpmn:serviceTask id="sendReminder" name="Send confirmation reminder" getriebe:handler="send-reminder">
+        <bpmn:ioSpecification>
+          <bpmn:dataOutput id="sentOutput" name="sent" itemSubjectRef="ReminderSent" />
+          <bpmn:inputSet />
+          <bpmn:outputSet><bpmn:dataOutputRefs>sentOutput</bpmn:dataOutputRefs></bpmn:outputSet>
+        </bpmn:ioSpecification>
+        <bpmn:dataOutputAssociation>
+          <bpmn:sourceRef>sentOutput</bpmn:sourceRef>
+          <bpmn:targetRef>reminderSent</bpmn:targetRef>
+        </bpmn:dataOutputAssociation>
+      </bpmn:serviceTask>
+      <bpmn:endEvent id="reminded" />
+      <bpmn:sequenceFlow id="beginScope" sourceRef="scopeStart" targetRef="split" />
+      <bpmn:sequenceFlow id="openConfirmation" sourceRef="split" targetRef="confirm" />
+      <bpmn:sequenceFlow id="finishConfirmation" sourceRef="confirm" targetRef="confirmed" />
+      <bpmn:sequenceFlow id="openTimer" sourceRef="split" targetRef="reminderTimer" />
+      <bpmn:sequenceFlow id="startReminder" sourceRef="reminderTimer" targetRef="sendReminder" />
+      <bpmn:sequenceFlow id="finishReminder" sourceRef="sendReminder" targetRef="reminded" />
+    </bpmn:subProcess>
+    <bpmn:userTask id="recordOrder" name="Record order">
+      <bpmn:potentialOwner><bpmn:resourceRef>reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="done" />
+    <bpmn:userTask id="seniorSignOff" name="Senior sign-off">
+      <bpmn:potentialOwner><bpmn:resourceRef>reviewer</bpmn:resourceRef></bpmn:potentialOwner>
+    </bpmn:userTask>
+    <bpmn:endEvent id="escalated" />
+    <bpmn:sequenceFlow id="finishSenior" sourceRef="seniorSignOff" targetRef="escalated" />
+    <bpmn:sequenceFlow id="begin" sourceRef="start" targetRef="confirmation" />
+    <bpmn:sequenceFlow id="record" sourceRef="confirmation" targetRef="recordOrder" />
+    <bpmn:sequenceFlow id="finish" sourceRef="recordOrder" targetRef="done" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="diagram">
+    <bpmndi:BPMNPlane id="plane" bpmnElement="confirmationReminder">
+      <bpmndi:BPMNShape id="startShape" bpmnElement="start"><dc:Bounds x="55" y="200" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmationShape" bpmnElement="confirmation" isExpanded="true"><dc:Bounds x="125" y="100" width="400" height="278" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="scopeStartShape" bpmnElement="scopeStart"><dc:Bounds x="145" y="200" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="splitShape" bpmnElement="split" isMarkerVisible="true"><dc:Bounds x="200" y="193" width="50" height="50" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmShape" bpmnElement="confirm"><dc:Bounds x="275" y="145" width="110" height="63" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="confirmedShape" bpmnElement="confirmed"><dc:Bounds x="450" y="158" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reminderTimerShape" bpmnElement="reminderTimer"><dc:Bounds x="260" y="286" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sendReminderShape" bpmnElement="sendReminder"><dc:Bounds x="320" y="270" width="110" height="64" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="remindedShape" bpmnElement="reminded"><dc:Bounds x="465" y="286" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="recordOrderShape" bpmnElement="recordOrder"><dc:Bounds x="560" y="185" width="110" height="64" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="doneShape" bpmnElement="done"><dc:Bounds x="710" y="200" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="seniorSignOffShape" bpmnElement="seniorSignOff"><dc:Bounds x="560" y="395" width="110" height="64" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="escalatedShape" bpmnElement="escalated"><dc:Bounds x="710" y="407" width="36" height="36" /></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="beginEdge" bpmnElement="begin"><di:waypoint x="91" y="218" /><di:waypoint x="125" y="218" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="beginScopeEdge" bpmnElement="beginScope"><di:waypoint x="181" y="218" /><di:waypoint x="200" y="218" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="openConfirmationEdge" bpmnElement="openConfirmation"><di:waypoint x="225" y="193" /><di:waypoint x="225" y="176" /><di:waypoint x="275" y="176" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishConfirmationEdge" bpmnElement="finishConfirmation"><di:waypoint x="385" y="176" /><di:waypoint x="450" y="176" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="openTimerEdge" bpmnElement="openTimer"><di:waypoint x="225" y="243" /><di:waypoint x="225" y="304" /><di:waypoint x="260" y="304" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="startReminderEdge" bpmnElement="startReminder"><di:waypoint x="296" y="304" /><di:waypoint x="320" y="304" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishReminderEdge" bpmnElement="finishReminder"><di:waypoint x="430" y="304" /><di:waypoint x="465" y="304" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="recordEdge" bpmnElement="record"><di:waypoint x="525" y="218" /><di:waypoint x="560" y="218" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishEdge" bpmnElement="finish"><di:waypoint x="670" y="218" /><di:waypoint x="710" y="218" /></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="finishSeniorEdge" bpmnElement="finishSenior"><di:waypoint x="670" y="427" /><di:waypoint x="710" y="427" /></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

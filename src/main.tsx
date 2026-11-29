@@ -11,7 +11,7 @@ import { DomainPanel } from './domain';
 import { expressionLanguage, getriebeExtension } from './extension';
 import { Connection } from './connection';
 import { businessRuleTask, decisionCapability } from './decision-table';
-import { deadlineFeatures, inspectDeadline, type TimerElement } from './deadline';
+import { inspectTimer, isTerminateEnd, terminateCapability, timerFeatures, type TimerElement } from './deadline';
 import { prepareBpmnImport } from './bpmn-import';
 import { isSubProcess, scopedElements, visibleFields } from './scopes';
 import { scriptLanguages, scriptTask } from './script-task';
@@ -31,8 +31,8 @@ function checkScopeElement(element: Semantic, scope: Semantic): string | undefin
       return 'Sub-Process I/O, loop characteristics and resource assignments are outside the supported profile.';
     const nodes = element.flowElements ?? [];
     if (nodes.filter(node => node.$type === 'bpmn:StartEvent' && !node.eventDefinitions?.length).length !== 1
-        || !nodes.some(node => node.$type === 'bpmn:EndEvent' && !node.eventDefinitions?.length))
-      return 'A Sub-Process needs one None Start Event and at least one None End Event.';
+        || !nodes.some(node => (node.$type === 'bpmn:EndEvent' && !node.eventDefinitions?.length) || isTerminateEnd(node)))
+      return 'A Sub-Process needs one None Start Event and at least one None or Terminate End Event.';
   }
   if (element.$type === 'bpmn:SequenceFlow') {
     const { sourceRef, targetRef } = element;
@@ -117,21 +117,22 @@ function App() {
       const nodes = (definitions?.rootElements ?? []).filter(element => element.$type === 'bpmn:Process').flatMap(process => [...scopedElements(process)]);
       setFindings(nodes.flatMap(({ element, scope }) => {
         const type = element.$type;
-        if (type === 'bpmn:BoundaryEvent') {
-          const missing = deadlineFeatures.filter(feature => !profile.current.features.has(feature));
-          const message = missing.length ? `Required capability unavailable: ${missing.join(', ')}.` : inspectDeadline(element, scope.flowElements ?? [], definitions?.expressionLanguage);
+        if (type === 'bpmn:BoundaryEvent' || type === 'bpmn:IntermediateCatchEvent') {
+          const missing = timerFeatures(element).filter(feature => !profile.current.features.has(feature));
+          const message = missing.length ? `Required capability unavailable: ${missing.join(', ')}.` : inspectTimer(element, scope.flowElements ?? [], definitions?.expressionLanguage);
           const elementId = element.id ?? '(no ID)';
           return message === undefined ? [] : [{ id: elementId, message, selectable: !!element.id && !!registry.get(element.id) }];
         }
         const language = type === scriptTask ? scriptLanguages.find(({ format }) => element.scriptFormat === format) : undefined;
-        const requiredCapability = language?.capability ?? capability[type];
+        const scopedTermination = isTerminateEnd(element) && isSubProcess(scope);
+        const requiredCapability = scopedTermination ? terminateCapability : language?.capability ?? capability[type];
         const scriptFinding = type === scriptTask && !language
           ? element.scriptFormat
             ? `Unsupported Script Task language ${element.scriptFormat}.`
             : 'Choose a Script Task language.'
           : undefined;
         const scopeFinding = checkScopeElement(element, scope);
-        const eventWithDefinition = ['bpmn:StartEvent', 'bpmn:EndEvent'].includes(type) && (element.eventDefinitions?.length ?? 0) > 0;
+        const eventWithDefinition = !scopedTermination && ['bpmn:StartEvent', 'bpmn:EndEvent'].includes(type) && (element.eventDefinitions?.length ?? 0) > 0;
         const loopType = element.loopCharacteristics?.$type;
         const multi = loopType === parallelLoopType ? element.loopCharacteristics : undefined;
         const unsupportedLoop = loopType && (type === businessRuleTask || type === scriptTask || (loopType !== 'bpmn:StandardLoopCharacteristics'

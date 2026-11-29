@@ -62,12 +62,18 @@ retains the standard Multi-Instance marker, collection associations and
 resource binding. The connected server must advertise
 `parallel-multi-instance`.
 
-Select a User Task and choose **Add deadline** to attach an interrupting
-Boundary Timer. Edit its duration in Getriebe properties, then use the
-timer's **Connect to other element** action for the timeout path. The
-connected profile must report `boundary-timer`, `user-task` and
-`expressions`. The editor uses an ISO 8601 duration such as `PT48H`
-and writes the Getriebe expression language through standard BPMN XML.
+Select a User Task or embedded Sub-Process and choose **Add deadline** to
+attach an interrupting Boundary Timer. Edit its duration in Getriebe
+properties, then connect its outgoing timeout path. The connected profile
+must support the host, `boundary-timer` and `expressions`. A Sub-Process
+also requires `subprocess-boundary-timer`.
+
+Use **Create intermediate timer** to add a wait with one incoming and one
+outgoing Sequence Flow. Set the duration in Getriebe properties. Inside an
+embedded Sub-Process, the End Event replacement menu offers **Terminate End
+Event**. These choices require `intermediate-timer` and `terminate-end`
+respectively. The duration editor writes the Getriebe expression language
+through standard BPMN XML.
 Unsupported association forms and multiple
 I/O sets are not rewritten. Changing a field ID or type may require updating
 expressions; the editor does not rewrite arbitrary expression text.
