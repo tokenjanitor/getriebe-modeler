@@ -202,11 +202,12 @@ route `/api/v1` to the server through the same browser origin. If the proxy
 mounts the modeler under a path such as `/modeler/`, strip that prefix when
 forwarding to the container and retain the trailing slash in the browser URL.
 
-The **Container image** GitHub Actions workflow checks the `linux/amd64`
-Docker build on each push to `main`. A manual run builds both `linux/amd64`
-and `linux/arm64` and exports an OCI archive. To publish to GHCR, run the
-workflow on `main` with `publish` enabled. The run summary reports the image
-digest for deployment.
+The **Container image** workflow builds `linux/amd64` and `linux/arm64`
+and publishes a `sha-<commit>` tag to GHCR on every push to `main`.
+It updates `latest` only if that commit is still at the tip of `main`.
+Manual runs export an OCI archive by default. Enable `publish` on `main`
+to push an image, and optionally supply a release version or update
+`latest`. The run summary records the published digest.
 
 ## Getriebe development packages
 
